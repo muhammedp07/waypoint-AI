@@ -2,5 +2,6 @@
 import { config } from '../../config.js';
 import * as google from './google.js';
 import * as ors from './ors.js';
+import { withMapsCache } from './cache.js';
 
-export const maps = config.MAPS_PROVIDER === 'ors' ? ors : google;
+export const maps = withMapsCache(config.MAPS_PROVIDER === 'ors' ? ors : google);

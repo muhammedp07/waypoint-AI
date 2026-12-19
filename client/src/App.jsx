@@ -1,10 +1,68 @@
-import { useEffect, useState } from 'react';
-import { APIProvider, Map, AdvancedMarker, useMap } from '@vis.gl/react-google-maps';
-import { geocode, getRoute } from './api.js';
+import { useEffect, useRef, useState } from 'react';
+import { APIProvider, Map as GoogleMap, AdvancedMarker, useMap } from '@vis.gl/react-google-maps';
+import {
+  deleteAllTrips,
+  deleteTrip,
+  ensureSession,
+  geocode,
+  getRoute,
+  getTrip,
+  listTrips,
+  saveTrip,
+} from './api.js';
 
 const ST_JOHNS = { lat: 47.5615, lng: -52.7126 };
+const MAX_WAYPOINTS = 10;
+const MAX_STOPS = MAX_WAYPOINTS - 2;
 
-function RoutePolyline({ origin, dest, route }) {
+function formatKm(distanceM) {
+  return Number.isFinite(distanceM) ? `${(distanceM / 1000).toFixed(1)} km` : '— km';
+}
+
+function formatMin(durationS) {
+  return Number.isFinite(durationS) ? `${Math.round(durationS / 60)} min` : '— min';
+}
+
+function formatDate(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+}
+
+function toTripStop(place) {
+  const isProvider = Boolean(place.source);
+  return {
+    label: place.label.slice(0, 300),
+    lat: place.lat,
+    lon: place.lon,
+    provider: place.source ?? 'geolocation',
+    providerPlaceId: place.id ?? null,
+    source: isProvider ? 'provider' : 'user_entered',
+  };
+}
+
+function tripSummaryLabel(trip) {
+  if (Array.isArray(trip.stops) && trip.stops.length > 0) {
+    const first = trip.stops[0].label;
+    const last = trip.stops[trip.stops.length - 1].label;
+    return trip.stops.length > 1 ? `${first} → ${last}` : first;
+  }
+  return trip.stopsLoading ? 'Loading stops...' : 'Route unavailable';
+}
+
+function waypointShortName(index, total) {
+  if (index === 0) return 'Start';
+  if (index === total - 1) return 'Destination';
+  return `Stop ${index}`;
+}
+
+function RoutePolyline({ origin, stops, dest, route }) {
   const map = useMap();
 
   useEffect(() => {
@@ -22,14 +80,14 @@ function RoutePolyline({ origin, dest, route }) {
       const bounds = new google.maps.LatLngBounds();
       path.forEach((pt) => bounds.extend(pt));
       map.fitBounds(bounds, 30);
-    } else if (origin || dest) {
-      const bounds = new google.maps.LatLngBounds();
-      if (origin) bounds.extend({ lat: origin.lat, lng: origin.lon });
-      if (dest) bounds.extend({ lat: dest.lat, lng: dest.lon });
-      if (origin && dest) {
+    } else {
+      const points = [origin, ...stops, dest].filter(Boolean);
+      if (points.length > 1) {
+        const bounds = new google.maps.LatLngBounds();
+        points.forEach((pt) => bounds.extend({ lat: pt.lat, lng: pt.lon }));
         map.fitBounds(bounds, 30);
-      } else {
-        const pt = origin ?? dest;
+      } else if (points.length === 1) {
+        const pt = points[0];
         map.panTo({ lat: pt.lat, lng: pt.lon });
         map.setZoom(14);
       }
@@ -38,7 +96,7 @@ function RoutePolyline({ origin, dest, route }) {
     return () => {
       line?.setMap(null);
     };
-  }, [map, origin, dest, route]);
+  }, [map, origin, stops, dest, route]);
 
   return null;
 }
@@ -46,13 +104,96 @@ function RoutePolyline({ origin, dest, route }) {
 export default function App() {
   const [locStatus, setLocStatus] = useState('idle'); // idle|requesting|granted|denied|unavailable|error
   const [origin, setOrigin] = useState(null);
+  const [stops, setStops] = useState([]);
   const [dest, setDest] = useState(null);
   const [originText, setOriginText] = useState('');
+  const [stopText, setStopText] = useState('');
   const [destText, setDestText] = useState('');
-  const [candidates, setCandidates] = useState(null); // { target, items }
+  const [addingStop, setAddingStop] = useState(false);
+  const [candidates, setCandidates] = useState(null); // { target: 'origin'|'stop'|'dest', items }
   const [route, setRoute] = useState(null);
+  const [routeWaypoints, setRouteWaypoints] = useState(null);
+  const [routeIdempotencyKey, setRouteIdempotencyKey] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+
+  const [saving, setSaving] = useState(false);
+  const [saveStatus, setSaveStatus] = useState('idle'); // idle|saved
+  const [history, setHistory] = useState([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState('');
+  const [deletingId, setDeletingId] = useState(null);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [clearingAll, setClearingAll] = useState(false);
+
+  const tripStopsCacheRef = useRef(new Map());
+
+  function clearRoute() {
+    setRoute(null);
+    setRouteWaypoints(null);
+    setRouteIdempotencyKey(null);
+    setSaveStatus('idle');
+  }
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function init() {
+      setHistoryLoading(true);
+      setHistoryError('');
+      try {
+        await ensureSession();
+        const trips = await listTrips();
+        if (cancelled) return;
+
+        const initial = trips.map((trip) => {
+          const cachedStops = trip.stops ?? tripStopsCacheRef.current.get(trip.id);
+          if (cachedStops) {
+            tripStopsCacheRef.current.set(trip.id, cachedStops);
+            return { ...trip, stops: cachedStops, stopsLoading: false };
+          }
+          return { ...trip, stops: undefined, stopsLoading: true };
+        });
+        setHistory(initial);
+
+        const missing = initial.filter((t) => !t.stops);
+        if (missing.length > 0) {
+          const results = await Promise.allSettled(missing.map((t) => getTrip(t.id)));
+          if (cancelled) return;
+          const loadedStops = new Map();
+          results.forEach((result, i) => {
+            const id = missing[i].id;
+            if (result.status === 'fulfilled' && result.value?.stops) {
+              tripStopsCacheRef.current.set(id, result.value.stops);
+              loadedStops.set(id, result.value.stops);
+            } else {
+              loadedStops.set(id, null);
+            }
+          });
+          setHistory((prev) =>
+            prev.map((trip) => {
+              if (!loadedStops.has(trip.id)) return trip;
+              const fetched = loadedStops.get(trip.id);
+              return {
+                ...trip,
+                stops: fetched ?? trip.stops,
+                stopsLoading: false,
+              };
+            })
+          );
+        }
+      } catch (e) {
+        if (!cancelled) setHistoryError(e.message);
+      } finally {
+        if (!cancelled) setHistoryLoading(false);
+      }
+    }
+
+    init();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   function requestLocation() {
     if (!('geolocation' in navigator)) return setLocStatus('unavailable');
@@ -61,7 +202,7 @@ export default function App() {
       (pos) => {
         setOrigin({ lat: pos.coords.latitude, lon: pos.coords.longitude, label: 'My location' });
         setLocStatus('granted');
-        setRoute(null);
+        clearRoute();
       },
       (err) => setLocStatus(err.code === err.PERMISSION_DENIED ? 'denied' : 'error'),
       { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }
@@ -69,7 +210,7 @@ export default function App() {
   }
 
   async function search(target) {
-    const text = target === 'origin' ? originText : destText;
+    const text = target === 'origin' ? originText : target === 'stop' ? stopText : destText;
     setError('');
     setCandidates(null);
     setBusy(true);
@@ -85,21 +226,109 @@ export default function App() {
   }
 
   function pick(item) {
-    if (candidates.target === 'origin') setOrigin(item);
-    else setDest(item);
-    setRoute(null);
+    if (candidates.target === 'origin') {
+      setOrigin(item);
+    } else if (candidates.target === 'stop') {
+      setStops((prev) => (prev.length >= MAX_STOPS ? prev : [...prev, { ...item, _key: crypto.randomUUID() }]));
+      setStopText('');
+      setAddingStop(false);
+    } else {
+      setDest(item);
+    }
+    clearRoute();
     setCandidates(null);
   }
 
+  function moveStop(index, delta) {
+    const nextIndex = index + delta;
+    if (nextIndex < 0 || nextIndex >= stops.length) return;
+    setStops((prev) => {
+      const copy = [...prev];
+      const [item] = copy.splice(index, 1);
+      copy.splice(nextIndex, 0, item);
+      return copy;
+    });
+    clearRoute();
+  }
+
+  function removeStop(index) {
+    setStops((prev) => prev.filter((_, i) => i !== index));
+    clearRoute();
+  }
+
   async function go() {
+    const waypoints = [origin, ...stops, dest];
     setError('');
     setBusy(true);
+    setSaveStatus('idle');
     try {
-      setRoute(await getRoute([origin, dest]));
+      const result = await getRoute(waypoints);
+      setRoute(result);
+      setRouteWaypoints(waypoints);
+      setRouteIdempotencyKey(crypto.randomUUID());
     } catch (e) {
+      clearRoute();
       setError(e.message);
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleSaveTrip() {
+    if (!route || !routeWaypoints || !routeIdempotencyKey || saving) return;
+    setError('');
+    setSaving(true);
+    try {
+      const saved = await saveTrip(
+        {
+          stops: routeWaypoints.map(toTripStop),
+          distanceM: Number.isFinite(route.distanceM) ? Math.round(route.distanceM) : null,
+          durationS: Number.isFinite(route.durationS) ? Math.round(route.durationS) : null,
+        },
+        routeIdempotencyKey
+      );
+      if (saved?.stops) {
+        tripStopsCacheRef.current.set(saved.id, saved.stops);
+      }
+      setHistory((prev) => {
+        const entry = { ...saved, stopsLoading: false };
+        const exists = prev.some((t) => t.id === saved.id);
+        return exists ? prev.map((t) => (t.id === saved.id ? entry : t)) : [entry, ...prev];
+      });
+      setSaveStatus('saved');
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleDeleteTrip(id) {
+    setHistoryError('');
+    setDeletingId(id);
+    try {
+      await deleteTrip(id);
+      tripStopsCacheRef.current.delete(id);
+      setHistory((prev) => prev.filter((t) => t.id !== id));
+    } catch (e) {
+      setHistoryError(e.message);
+    } finally {
+      setDeletingId(null);
+    }
+  }
+
+  async function handleDeleteAllTrips() {
+    setHistoryError('');
+    setClearingAll(true);
+    try {
+      await deleteAllTrips();
+      tripStopsCacheRef.current.clear();
+      setHistory([]);
+      setConfirmClearAll(false);
+    } catch (e) {
+      setHistoryError(e.message);
+    } finally {
+      setClearingAll(false);
     }
   }
 
@@ -120,11 +349,90 @@ export default function App() {
         <section>
           <button onClick={requestLocation} disabled={locStatus === 'requesting'}>Use my location</button>
           <p className="muted">{locMsg}</p>
-          {origin && <p>Start: <b>{origin.label}</b></p>}
+          {origin && <p className="point-label"><span className="dot dot-start" />Start: <b>{origin.label}</b></p>}
           <div className="row">
             <input value={originText} onChange={(e) => setOriginText(e.target.value)} placeholder="Or type a start address" />
             <button disabled={busy || originText.trim().length < 2} onClick={() => search('origin')}>Find</button>
           </div>
+        </section>
+
+        <section className="stops-section">
+          {stops.length > 0 && (
+            <ul className="stops-list">
+              {stops.map((stop, idx) => (
+                <li key={stop._key ?? `${stop.id ?? stop.label}-${idx}`} className="stop-item">
+                  <div className="stop-header">
+                    <span className="stop-badge">{idx + 1}</span>
+                    <span className="stop-label">{stop.label}</span>
+                  </div>
+                  <div className="stop-actions">
+                    <button
+                      type="button"
+                      disabled={busy || idx === 0}
+                      onClick={() => moveStop(idx, -1)}
+                      aria-label={`Move stop ${idx + 1} up`}
+                    >
+                      Up
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy || idx === stops.length - 1}
+                      onClick={() => moveStop(idx, 1)}
+                      aria-label={`Move stop ${idx + 1} down`}
+                    >
+                      Down
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => removeStop(idx)}
+                      aria-label={`Remove stop ${idx + 1}`}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {addingStop ? (
+            <div className="add-stop-box">
+              <div className="row">
+                <input
+                  value={stopText}
+                  onChange={(e) => setStopText(e.target.value)}
+                  placeholder="Stop address"
+                />
+                <button disabled={busy || stopText.trim().length < 2} onClick={() => search('stop')}>Find</button>
+              </div>
+              <button
+                type="button"
+                className="link-btn"
+                onClick={() => {
+                  setAddingStop(false);
+                  setStopText('');
+                  if (candidates?.target === 'stop') setCandidates(null);
+                }}
+              >
+                Cancel stop
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={busy || stops.length >= MAX_STOPS}
+              onClick={() => {
+                setAddingStop(true);
+                setError('');
+              }}
+            >
+              Add stop
+            </button>
+          )}
+          {stops.length >= MAX_STOPS && (
+            <p className="muted">Maximum of {MAX_STOPS} intermediate stops reached.</p>
+          )}
         </section>
 
         <section>
@@ -132,73 +440,159 @@ export default function App() {
             <input value={destText} onChange={(e) => setDestText(e.target.value)} placeholder="Destination" />
             <button disabled={busy || destText.trim().length < 2} onClick={() => search('dest')}>Find</button>
           </div>
-          {dest && <p>Destination: <b>{dest.label}</b></p>}
+          {dest && <p className="point-label"><span className="dot dot-dest" />Destination: <b>{dest.label}</b></p>}
         </section>
 
         {candidates && (
           <section>
-            <p className="muted">Which one did you mean?</p>
+            <div className="row cands-header">
+              <p className="muted">Which one did you mean?</p>
+              <button type="button" className="link-btn" onClick={() => setCandidates(null)}>Cancel</button>
+            </div>
             <ul className="cands">
-              {candidates.items.map((c) => (
-                <li key={c.id ?? c.label}><button onClick={() => pick(c)}>{c.label}</button></li>
+              {candidates.items.map((c, idx) => (
+                <li key={c.id ?? `${c.label}-${idx}`}><button onClick={() => pick(c)}>{c.label}</button></li>
               ))}
             </ul>
           </section>
         )}
 
-        <button className="primary" disabled={busy || !origin || !dest} onClick={go}>Get route</button>
+        <div className="row route-actions">
+          <button className="primary grow" disabled={busy || !origin || !dest} onClick={go}>Get route</button>
+          <button
+            type="button"
+            disabled={busy || saving || !route || !routeWaypoints || !routeIdempotencyKey}
+            onClick={handleSaveTrip}
+          >
+            {saving ? 'Saving...' : 'Save trip'}
+          </button>
+        </div>
+
+        {saveStatus === 'saved' && <p className="saved-msg">Trip saved to history.</p>}
 
         {route && (
-          <p className="result">
-            {(route.distanceM / 1000).toFixed(1)} km · {Math.round(route.durationS / 60)} min
-            <br />
-            <span className="muted">
+          <div className="result-box">
+            <p className="result">
+              {formatKm(route.distanceM)} · {formatMin(route.durationS)}
+            </p>
+            {route.legs?.length > 0 && (
+              <ul className="legs">
+                {route.legs.map((leg, i) => {
+                  const total = routeWaypoints?.length ?? 0;
+                  const fromName = total ? waypointShortName(i, total) : `Point ${i + 1}`;
+                  const toName = total ? waypointShortName(i + 1, total) : `Point ${i + 2}`;
+                  return (
+                    <li key={i}>
+                      <span>{fromName} → {toName}</span>
+                      <span>{formatKm(leg.distanceM)} · {formatMin(leg.durationS)}</span>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            <p className="muted">
               {route.trafficAware ? 'Traffic-aware estimate (Google Routes)' : 'Free-flow estimate. No live traffic data.'}
-            </span>
-          </p>
+            </p>
+          </div>
         )}
         {error && <p className="error">{error}</p>}
+
+        <section className="history">
+          <div className="history-header">
+            <h2>History</h2>
+            {history.length > 0 && !confirmClearAll && (
+              <button
+                type="button"
+                className="danger-outline"
+                disabled={clearingAll}
+                onClick={() => setConfirmClearAll(true)}
+              >
+                Delete all history
+              </button>
+            )}
+          </div>
+
+          {confirmClearAll && (
+            <div className="confirm-box">
+              <p>Delete all saved trips? This cannot be undone.</p>
+              <div className="row">
+                <button
+                  type="button"
+                  className="danger"
+                  disabled={clearingAll}
+                  onClick={handleDeleteAllTrips}
+                >
+                  {clearingAll ? 'Deleting...' : 'Confirm delete all'}
+                </button>
+                <button
+                  type="button"
+                  disabled={clearingAll}
+                  onClick={() => setConfirmClearAll(false)}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+
+          {historyError && <p className="error">{historyError}</p>}
+
+          {historyLoading ? (
+            <p className="muted">Loading history...</p>
+          ) : history.length === 0 ? (
+            <p className="muted">No saved trips yet.</p>
+          ) : (
+            <ul className="history-list">
+              {history.map((trip) => (
+                <li key={trip.id} className="history-item">
+                  <div className="history-main">
+                    <span className="history-date">{formatDate(trip.createdAt)}</span>
+                    <span className="history-route">{tripSummaryLabel(trip)}</span>
+                    <span className="muted">{formatKm(trip.distanceM)} · {formatMin(trip.durationS)}</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="danger-outline"
+                    disabled={deletingId === trip.id || clearingAll}
+                    onClick={() => handleDeleteTrip(trip.id)}
+                  >
+                    {deletingId === trip.id ? '...' : 'Delete'}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
       </aside>
       <div className="map">
         <APIProvider apiKey={import.meta.env.VITE_GOOGLE_MAPS_BROWSER_KEY}>
-          <Map
+          <GoogleMap
             defaultCenter={ST_JOHNS}
             defaultZoom={12}
             mapId="DEMO_MAP_ID"
             style={{ width: '100%', height: '100%' }}
           >
             {origin && (
-              <AdvancedMarker position={{ lat: origin.lat, lng: origin.lon }} title="Start">
-                <span
-                  style={{
-                    display: 'block',
-                    width: 16,
-                    height: 16,
-                    borderRadius: '50%',
-                    background: '#2563eb',
-                    border: '2px solid #fff',
-                    boxShadow: '0 1px 4px rgba(0,0,0,0.4)',
-                  }}
-                />
+              <AdvancedMarker position={{ lat: origin.lat, lng: origin.lon }} title={`Start: ${origin.label}`}>
+                <span className="marker-dot marker-start" />
               </AdvancedMarker>
             )}
+            {stops.map((stop, idx) => (
+              <AdvancedMarker
+                key={stop._key ?? `${stop.id ?? stop.label}-${idx}`}
+                position={{ lat: stop.lat, lng: stop.lon }}
+                title={`Stop ${idx + 1}: ${stop.label}`}
+              >
+                <span className="marker-stop">{idx + 1}</span>
+              </AdvancedMarker>
+            ))}
             {dest && (
-              <AdvancedMarker position={{ lat: dest.lat, lng: dest.lon }} title="Destination">
-                <span
-                  style={{
-                    display: 'block',
-                    width: 16,
-                    height: 16,
-                    borderRadius: '50%',
-                    background: '#dc2626',
-                    border: '2px solid #fff',
-                    boxShadow: '0 1px 4px rgba(0,0,0,0.4)',
-                  }}
-                />
+              <AdvancedMarker position={{ lat: dest.lat, lng: dest.lon }} title={`Destination: ${dest.label}`}>
+                <span className="marker-dot marker-dest" />
               </AdvancedMarker>
             )}
-            <RoutePolyline origin={origin} dest={dest} route={route} />
-          </Map>
+            <RoutePolyline origin={origin} stops={stops} dest={dest} route={route} />
+          </GoogleMap>
         </APIProvider>
       </div>
     </div>
