@@ -1,0 +1,18 @@
+import { config as loadEnv } from 'dotenv';
+import { fileURLToPath } from 'node:url';
+import { z } from 'zod';
+
+loadEnv({ path: fileURLToPath(new URL('../../.env', import.meta.url)) });
+
+const schema = z.object({
+  PORT: z.coerce.number().default(3001),
+  DATABASE_URL: z.string().min(1),
+  ORS_API_KEY: z.string().min(1),
+  GEMINI_API_KEY: z.string().optional(),
+  GEMINI_MODEL: z.string().optional(),
+  AI_TIMEOUT_MS: z.coerce.number().default(10000),
+  CLIENT_ORIGIN: z.string().default('http://localhost:5173'),
+});
+
+// Fail fast at startup if config is wrong, instead of failing mid-request.
+export const config = schema.parse(process.env);
