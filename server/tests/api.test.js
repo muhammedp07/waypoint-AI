@@ -1,28 +1,130 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 
 // config.js validates env at import time, so set dummies BEFORE importing the app.
 process.env.DATABASE_URL ??= 'postgres://x:x@localhost:5432/x';
 process.env.ORS_API_KEY ??= 'test-key';
 const { createApp } = await import('../src/app.js');
 const { ProviderError } = await import('../src/errors.js');
+const { withMapsCache } = await import('../src/providers/maps/cache.js');
 
-async function withServer(mapsProvider, fn) {
-  const server = createApp({ mapsProvider }).listen(0);
+function createFakeSessionStore() {
+  const sessions = new Map();
+  return {
+    sessions,
+    async createSession({ tokenHash, expiresAt }) {
+      const userId = crypto.randomUUID();
+      sessions.set(tokenHash, { userId, expiresAt });
+      return { userId };
+    },
+    async findActiveSession(tokenHash) {
+      const entry = sessions.get(tokenHash);
+      if (!entry || entry.expiresAt <= new Date()) return null;
+      return { userId: entry.userId };
+    },
+  };
+}
+
+function createFakeTripsRepo() {
+  const trips = new Map();
+  return {
+    async createTrip({ userId, idempotencyKey, rawRequest, plan, stops, distanceM, durationS }) {
+      for (const existing of trips.values()) {
+        if (existing.userId === userId && existing.idempotencyKey === idempotencyKey) {
+          return existing;
+        }
+      }
+      const trip = {
+        id: crypto.randomUUID(),
+        userId,
+        idempotencyKey,
+        rawRequest,
+        status: 'draft',
+        plan,
+        distanceM,
+        durationS,
+        stops: stops.map((s, i) => ({ ...s, id: crypto.randomUUID(), position: i })),
+      };
+      trips.set(trip.id, trip);
+      return trip;
+    },
+    async listTrips(userId) {
+      return [...trips.values()].filter((t) => t.userId === userId);
+    },
+    async getTrip(userId, id) {
+      const trip = trips.get(id);
+      return trip && trip.userId === userId ? trip : null;
+    },
+    async deleteTrip(userId, id) {
+      const trip = trips.get(id);
+      if (!trip || trip.userId !== userId) return false;
+      trips.delete(id);
+      return true;
+    },
+    async deleteAllTrips(userId) {
+      let count = 0;
+      for (const [id, trip] of trips.entries()) {
+        if (trip.userId === userId) {
+          trips.delete(id);
+          count += 1;
+        }
+      }
+      return count;
+    },
+  };
+}
+
+async function withServer(mapsProvider, fn, deps = {}) {
+  const sessionStore = deps.sessionStore ?? createFakeSessionStore();
+  const tripsRepo = deps.tripsRepo ?? createFakeTripsRepo();
+  const server = createApp({ mapsProvider, tripsRepo, sessionStore }).listen(0);
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
-    await fn(base);
+    await fn(base, { sessionStore, tripsRepo });
   } finally {
     server.closeAllConnections?.();
     server.close();
   }
 }
-const post = (base, path, body) =>
-  fetch(base + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+
+async function createToken(base) {
+  const res = await fetch(base + '/api/session', { method: 'POST' });
+  assert.equal(res.status, 201);
+  const { token } = await res.json();
+  assert.equal(typeof token, 'string');
+  assert.ok(token.length >= 32);
+  return token;
+}
+
+const authHeaders = (token, extra = {}) => ({
+  'Content-Type': 'application/json',
+  ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  ...extra,
+});
+
+const post = (base, path, body, { token, headers = {} } = {}) =>
+  fetch(base + path, {
+    method: 'POST',
+    headers: authHeaders(token, headers),
+    body: JSON.stringify(body),
+  });
 
 const fakeMaps = {
-  geocode: async () => [{ id: 'x', label: 'Avalon Mall, St. John\'s', lat: 47.55, lon: -52.74, confidence: 1, source: 'fake' }],
+  geocode: async () => [{ id: 'x', label: "Avalon Mall, St. John's", lat: 47.55, lon: -52.74, confidence: 1, source: 'fake' }],
   route: async () => ({ distanceM: 1000, durationS: 120, geometry: [[47.5, -52.7], [47.6, -52.8]], provider: 'fake', trafficAware: false }),
+  searchNearby: async () => [],
+};
+
+const sampleTripBody = {
+  rawRequest: 'Downtown to Avalon Mall',
+  plan: { summary: 'test' },
+  stops: [
+    { label: 'Downtown', lat: 47.56, lon: -52.71, provider: 'fake', providerPlaceId: 'p1', source: 'provider' },
+    { label: 'Avalon Mall', lat: 47.55, lon: -52.74, provider: 'fake', source: 'user_entered' },
+  ],
+  distanceM: 4200,
+  durationS: 480,
 };
 
 test('health returns ok', async () => {
@@ -33,9 +135,37 @@ test('health returns ok', async () => {
   });
 });
 
+test('POST /api/session stores only the sha256 token hash', async () => {
+  await withServer(fakeMaps, async (base, { sessionStore }) => {
+    const token = await createToken(base);
+    const expectedHash = crypto.createHash('sha256').update(token).digest('hex');
+    assert.ok(sessionStore.sessions.has(expectedHash));
+    assert.ok(!sessionStore.sessions.has(token));
+  });
+});
+
+test('protected routes return 401 without a token', async () => {
+  await withServer(fakeMaps, async (base) => {
+    const res = await post(base, '/api/geocode', { text: 'Avalon Mall' });
+    assert.equal(res.status, 401);
+    assert.equal((await res.json()).error.code, 'UNAUTHORIZED');
+
+    const routeRes = await post(base, '/api/route', { waypoints: [{ lat: 47.5, lon: -52.7 }, { lat: 47.6, lon: -52.8 }] });
+    assert.equal(routeRes.status, 401);
+
+    const nearbyRes = await post(base, '/api/places/nearby', { lat: 47.5, lon: -52.7, includedTypes: ['cafe'] });
+    assert.equal(nearbyRes.status, 401);
+
+    const tripsRes = await fetch(base + '/api/trips');
+    assert.equal(tripsRes.status, 401);
+    assert.equal((await tripsRes.json()).error.code, 'UNAUTHORIZED');
+  });
+});
+
 test('geocode rejects too-short text', async () => {
   await withServer(fakeMaps, async (base) => {
-    const res = await post(base, '/api/geocode', { text: 'a' });
+    const token = await createToken(base);
+    const res = await post(base, '/api/geocode', { text: 'a' }, { token });
     assert.equal(res.status, 400);
     assert.equal((await res.json()).error.code, 'VALIDATION');
   });
@@ -43,7 +173,8 @@ test('geocode rejects too-short text', async () => {
 
 test('geocode returns provider places', async () => {
   await withServer(fakeMaps, async (base) => {
-    const res = await post(base, '/api/geocode', { text: 'Avalon Mall' });
+    const token = await createToken(base);
+    const res = await post(base, '/api/geocode', { text: 'Avalon Mall' }, { token });
     const body = await res.json();
     assert.equal(res.status, 200);
     assert.equal(body.places[0].lat, 47.55);
@@ -52,7 +183,8 @@ test('geocode returns provider places', async () => {
 
 test('route rejects a single waypoint', async () => {
   await withServer(fakeMaps, async (base) => {
-    const res = await post(base, '/api/route', { waypoints: [{ lat: 47.5, lon: -52.7 }] });
+    const token = await createToken(base);
+    const res = await post(base, '/api/route', { waypoints: [{ lat: 47.5, lon: -52.7 }] }, { token });
     assert.equal(res.status, 400);
   });
 });
@@ -63,8 +195,94 @@ test('provider outage becomes a clear 503, not a crash', async () => {
     route: async () => { throw new ProviderError('Maps provider is unreachable or timed out.', { status: 503, code: 'PROVIDER_UNAVAILABLE' }); },
   };
   await withServer(down, async (base) => {
-    const res = await post(base, '/api/route', { waypoints: [{ lat: 47.5, lon: -52.7 }, { lat: 47.6, lon: -52.8 }] });
+    const token = await createToken(base);
+    const res = await post(base, '/api/route', { waypoints: [{ lat: 47.5, lon: -52.7 }, { lat: 47.6, lon: -52.8 }] }, { token });
     assert.equal(res.status, 503);
     assert.equal((await res.json()).error.code, 'PROVIDER_UNAVAILABLE');
   });
+});
+
+test('missing Idempotency-Key returns 400', async () => {
+  await withServer(fakeMaps, async (base) => {
+    const token = await createToken(base);
+    const res = await post(base, '/api/trips', sampleTripBody, { token });
+    assert.equal(res.status, 400);
+    assert.equal((await res.json()).error.code, 'VALIDATION');
+  });
+});
+
+test('same Idempotency-Key twice returns the same trip id', async () => {
+  await withServer(fakeMaps, async (base) => {
+    const token = await createToken(base);
+    const headers = { 'Idempotency-Key': 'trip-key-12345' };
+    const first = await post(base, '/api/trips', sampleTripBody, { token, headers });
+    const second = await post(base, '/api/trips', sampleTripBody, { token, headers });
+
+    assert.equal(first.status, 201);
+    assert.equal(second.status, 201);
+    const firstBody = await first.json();
+    const secondBody = await second.json();
+    assert.equal(firstBody.trip.id, secondBody.trip.id);
+
+    const listRes = await fetch(base + '/api/trips', { headers: { Authorization: `Bearer ${token}` } });
+    assert.equal(listRes.status, 200);
+    assert.equal((await listRes.json()).trips.length, 1);
+  });
+});
+
+test('user A cannot GET or DELETE user B trip (404)', async () => {
+  await withServer(fakeMaps, async (base) => {
+    const tokenA = await createToken(base);
+    const tokenB = await createToken(base);
+
+    const createRes = await post(base, '/api/trips', sampleTripBody, {
+      token: tokenB,
+      headers: { 'Idempotency-Key': 'user-b-trip-key' },
+    });
+    assert.equal(createRes.status, 201);
+    const tripId = (await createRes.json()).trip.id;
+
+    const getRes = await fetch(`${base}/api/trips/${tripId}`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    });
+    assert.equal(getRes.status, 404);
+
+    const delRes = await fetch(`${base}/api/trips/${tripId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${tokenA}` },
+    });
+    assert.equal(delRes.status, 404);
+
+    // Confirm user B still owns the trip.
+    const getB = await fetch(`${base}/api/trips/${tripId}`, {
+      headers: { Authorization: `Bearer ${tokenB}` },
+    });
+    assert.equal(getB.status, 200);
+  });
+});
+
+test('maps cache calls provider once for two identical geocodes and does not cache route', async () => {
+  let geocodeCalls = 0;
+  let routeCalls = 0;
+  const cached = withMapsCache({
+    geocode: async (text) => {
+      geocodeCalls += 1;
+      return [{ id: '1', label: text, lat: 47.55, lon: -52.74, source: 'fake' }];
+    },
+    searchNearby: async () => [],
+    route: async () => {
+      routeCalls += 1;
+      return { distanceM: 1000, durationS: 120, geometry: [[47.5, -52.7], [47.6, -52.8]], provider: 'fake', trafficAware: false };
+    },
+  });
+
+  const first = await cached.geocode('Avalon Mall');
+  const second = await cached.geocode('Avalon Mall', undefined);
+  assert.equal(geocodeCalls, 1);
+  assert.deepEqual(first, second);
+
+  const wp = [{ lat: 47.5, lon: -52.7 }, { lat: 47.6, lon: -52.8 }];
+  await cached.route(wp);
+  await cached.route(wp);
+  assert.equal(routeCalls, 2);
 });
