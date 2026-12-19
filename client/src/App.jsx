@@ -1,15 +1,49 @@
-import { useEffect, useRef, useState } from 'react';
-import L from 'leaflet';
-import 'leaflet/dist/leaflet.css';
+import { useEffect, useState } from 'react';
+import { APIProvider, Map, AdvancedMarker, useMap } from '@vis.gl/react-google-maps';
 import { geocode, getRoute } from './api.js';
 
-const ST_JOHNS = [47.5615, -52.7126];
+const ST_JOHNS = { lat: 47.5615, lng: -52.7126 };
+
+function RoutePolyline({ origin, dest, route }) {
+  const map = useMap();
+
+  useEffect(() => {
+    if (!map) return;
+
+    let line;
+    if (route?.geometry?.length) {
+      const path = route.geometry.map(([lat, lng]) => ({ lat, lng }));
+      line = new google.maps.Polyline({
+        path,
+        strokeColor: '#2563eb',
+        strokeWeight: 5,
+        map,
+      });
+      const bounds = new google.maps.LatLngBounds();
+      path.forEach((pt) => bounds.extend(pt));
+      map.fitBounds(bounds, 30);
+    } else if (origin || dest) {
+      const bounds = new google.maps.LatLngBounds();
+      if (origin) bounds.extend({ lat: origin.lat, lng: origin.lon });
+      if (dest) bounds.extend({ lat: dest.lat, lng: dest.lon });
+      if (origin && dest) {
+        map.fitBounds(bounds, 30);
+      } else {
+        const pt = origin ?? dest;
+        map.panTo({ lat: pt.lat, lng: pt.lon });
+        map.setZoom(14);
+      }
+    }
+
+    return () => {
+      line?.setMap(null);
+    };
+  }, [map, origin, dest, route]);
+
+  return null;
+}
 
 export default function App() {
-  const mapEl = useRef(null);
-  const map = useRef(null);
-  const layers = useRef({});
-
   const [locStatus, setLocStatus] = useState('idle'); // idle|requesting|granted|denied|unavailable|error
   const [origin, setOrigin] = useState(null);
   const [dest, setDest] = useState(null);
@@ -19,43 +53,6 @@ export default function App() {
   const [route, setRoute] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    if (map.current) return;
-    map.current = L.map(mapEl.current).setView(ST_JOHNS, 12);
-    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      maxZoom: 19,
-      attribution: '&copy; OpenStreetMap contributors',
-    }).addTo(map.current);
-    return () => {
-      map.current?.remove();
-      map.current = null;
-    };
-  }, []);
-
-  useEffect(() => {
-    const m = map.current;
-    if (!m) return;
-    Object.values(layers.current).forEach((l) => m.removeLayer(l));
-    layers.current = {};
-    const pts = [];
-    if (origin) {
-      layers.current.origin = L.circleMarker([origin.lat, origin.lon], { radius: 8, color: '#2563eb' })
-        .addTo(m).bindTooltip('Start');
-      pts.push([origin.lat, origin.lon]);
-    }
-    if (dest) {
-      layers.current.dest = L.circleMarker([dest.lat, dest.lon], { radius: 8, color: '#dc2626' })
-        .addTo(m).bindTooltip('Destination');
-      pts.push([dest.lat, dest.lon]);
-    }
-    if (route) {
-      layers.current.line = L.polyline(route.geometry, { weight: 5 }).addTo(m);
-      m.fitBounds(layers.current.line.getBounds(), { padding: [30, 30] });
-    } else if (pts.length) {
-      m.fitBounds(pts, { maxZoom: 14, padding: [30, 30] });
-    }
-  }, [origin, dest, route]);
 
   function requestLocation() {
     if (!('geolocation' in navigator)) return setLocStatus('unavailable');
@@ -154,12 +151,56 @@ export default function App() {
         {route && (
           <p className="result">
             {(route.distanceM / 1000).toFixed(1)} km · {Math.round(route.durationS / 60)} min
-            <br /><span className="muted">Free-flow estimate. No live traffic data.</span>
+            <br />
+            <span className="muted">
+              {route.trafficAware ? 'Traffic-aware estimate (Google Routes)' : 'Free-flow estimate. No live traffic data.'}
+            </span>
           </p>
         )}
         {error && <p className="error">{error}</p>}
       </aside>
-      <div ref={mapEl} className="map" />
+      <div className="map">
+        <APIProvider apiKey={import.meta.env.VITE_GOOGLE_MAPS_BROWSER_KEY}>
+          <Map
+            defaultCenter={ST_JOHNS}
+            defaultZoom={12}
+            mapId="DEMO_MAP_ID"
+            style={{ width: '100%', height: '100%' }}
+          >
+            {origin && (
+              <AdvancedMarker position={{ lat: origin.lat, lng: origin.lon }} title="Start">
+                <span
+                  style={{
+                    display: 'block',
+                    width: 16,
+                    height: 16,
+                    borderRadius: '50%',
+                    background: '#2563eb',
+                    border: '2px solid #fff',
+                    boxShadow: '0 1px 4px rgba(0,0,0,0.4)',
+                  }}
+                />
+              </AdvancedMarker>
+            )}
+            {dest && (
+              <AdvancedMarker position={{ lat: dest.lat, lng: dest.lon }} title="Destination">
+                <span
+                  style={{
+                    display: 'block',
+                    width: 16,
+                    height: 16,
+                    borderRadius: '50%',
+                    background: '#dc2626',
+                    border: '2px solid #fff',
+                    boxShadow: '0 1px 4px rgba(0,0,0,0.4)',
+                  }}
+                />
+              </AdvancedMarker>
+            )}
+            <RoutePolyline origin={origin} dest={dest} route={route} />
+          </Map>
+        </APIProvider>
+      </div>
     </div>
   );
 }

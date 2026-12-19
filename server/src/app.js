@@ -19,6 +19,12 @@ const geocodeBody = z.object({
 const routeBody = z.object({
   waypoints: z.array(latLon).min(2).max(10),
 });
+const nearbyBody = z.object({
+  lat: z.number().min(-90).max(90),
+  lon: z.number().min(-180).max(180),
+  includedTypes: z.array(z.string().regex(/^[a-z_]+$/)).min(1).max(3),
+  radiusM: z.number().min(100).max(50000).default(5000),
+});
 
 const ah = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
@@ -49,6 +55,11 @@ export function createApp({ mapsProvider = maps } = {}) {
   app.post('/api/route', ah(async (req, res) => {
     const { waypoints } = routeBody.parse(req.body);
     res.json({ route: await mapsProvider.route(waypoints) });
+  }));
+
+  app.post('/api/places/nearby', ah(async (req, res) => {
+    const { lat, lon, includedTypes, radiusM } = nearbyBody.parse(req.body);
+    res.json({ places: await mapsProvider.searchNearby({ lat, lon }, { includedTypes, radiusM }) });
   }));
 
   // eslint-disable-next-line no-unused-vars

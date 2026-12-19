@@ -7,7 +7,9 @@ loadEnv({ path: fileURLToPath(new URL('../../.env', import.meta.url)) });
 const schema = z.object({
   PORT: z.coerce.number().default(3001),
   DATABASE_URL: z.string().min(1),
-  ORS_API_KEY: z.string().min(1),
+  GOOGLE_MAPS_API_KEY: z.string().min(1),
+  MAPS_PROVIDER: z.enum(['google', 'ors']).default('google'),
+  ORS_API_KEY: z.string().optional(),
   GEMINI_API_KEY: z.string().optional(),
   GEMINI_MODEL: z.string().optional(),
   AI_TIMEOUT_MS: z.coerce.number().default(10000),
