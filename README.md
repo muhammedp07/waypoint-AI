@@ -38,6 +38,6 @@ cd client && npm install && npm run dev     # terminal 2, http://localhost:5173
 - Maps data is shown only on a Google map, to follow Google Maps Platform terms.
 
 ## AI tools used
-- Google Antigravity IDE with Gemini Flash (code generation from my prompts)
+- Google Antigravity IDE with Gemini Helium (code generation from my prompts)
 - Claude (planning, design review, prompt writing, debugging help)
 I reviewed, ran and tested all code. Each feature was verified manually and by the automated tests.

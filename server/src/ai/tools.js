@@ -1,0 +1,322 @@
+import { z } from 'zod';
+
+export const PLACE_CATEGORIES = [
+  'gas_station',
+  'cafe',
+  'pharmacy',
+  'electric_vehicle_charging_station',
+  'restaurant',
+  'parking',
+];
+
+export const STOP_DURATION_MIN = {
+  gas_station: 7,
+  electric_vehicle_charging_station: 30,
+  cafe: 15,
+  pharmacy: 10,
+  restaurant: 35,
+  parking: 5,
+  other: 10,
+};
+
+export function getStopDurationMin(category) {
+  if (!category) return 0;
+  return STOP_DURATION_MIN[category] ?? STOP_DURATION_MIN.other;
+}
+
+function round1(value) {
+  return Math.round(value * 10) / 10;
+}
+
+function round2(value) {
+  return Math.round(value * 100) / 100;
+}
+
+function normalizeRoute(route) {
+  const distanceKm =
+    route.distanceKm ?? (Number.isFinite(route.distanceM) ? round2(route.distanceM / 1000) : 0);
+  const durationMin =
+    route.durationMin ?? (Number.isFinite(route.durationS) ? round1(route.durationS / 60) : 0);
+  const legs = (route.legs ?? []).map((leg) => ({
+    distanceKm:
+      leg.distanceKm ?? (Number.isFinite(leg.distanceM) ? round2(leg.distanceM / 1000) : null),
+    durationMin:
+      leg.durationMin ?? (Number.isFinite(leg.durationS) ? round1(leg.durationS / 60) : null),
+  }));
+  return { distanceKm, durationMin, legs };
+}
+
+export function buildToolRegistry({ maps }) {
+  const tools = new Map();
+
+  tools.set('geocode_place', {
+    declaration: {
+      name: 'geocode_place',
+      description: 'Search for candidate places matching a text query near the origin.',
+      parameters: {
+        type: 'OBJECT',
+        properties: {
+          query: {
+            type: 'STRING',
+            description: 'Place name or address to search for (2-200 characters).',
+          },
+        },
+        required: ['query'],
+      },
+    },
+    schema: z.object({
+      query: z.string().trim().min(2).max(200),
+    }),
+    terminal: false,
+    async run(args, ctx) {
+      const results = await maps.geocode(args.query, ctx.origin);
+      return (results ?? []).map((p) => {
+        const ref = ctx.addPlace({
+          label: p.label ?? p.address ?? 'Unknown',
+          address: p.address ?? p.formattedAddress ?? p.label ?? null,
+          lat: p.lat,
+          lon: p.lon,
+          providerPlaceId: p.providerPlaceId ?? p.id ?? null,
+          category: p.category ?? null,
+          untrustedDescription: p.untrustedDescription ?? null,
+        });
+        const stored = ctx.places.get(ref);
+        return {
+          ref,
+          label: stored.label,
+          address: stored.address,
+        };
+      });
+    },
+  });
+
+  tools.set('search_nearby_places', {
+    declaration: {
+      name: 'search_nearby_places',
+      description: 'Search for nearby places of a given category around a previously referenced place.',
+      parameters: {
+        type: 'OBJECT',
+        properties: {
+          category: {
+            type: 'STRING',
+            enum: PLACE_CATEGORIES,
+            description: 'Type of place to search for.',
+          },
+          nearRef: {
+            type: 'STRING',
+            description: 'Ref of an existing place (e.g. "origin" or "p1").',
+          },
+          radiusM: {
+            type: 'INTEGER',
+            description: 'Search radius in meters (500-20000, default 5000).',
+          },
+        },
+        required: ['category', 'nearRef'],
+      },
+    },
+    schema: z.object({
+      category: z.enum(PLACE_CATEGORIES),
+      nearRef: z.string().min(1),
+      radiusM: z.number().int().min(500).max(20000).default(5000),
+    }),
+    terminal: false,
+    async run(args, ctx) {
+      const near = ctx.places.get(args.nearRef);
+      if (!near) {
+        return { error: 'UNKNOWN_REF' };
+      }
+      const results = await maps.searchNearby(
+        { lat: near.lat, lon: near.lon },
+        { includedTypes: [args.category], radiusM: args.radiusM }
+      );
+      return (results ?? []).map((p) => {
+        const ref = ctx.addPlace({
+          label: p.label ?? p.address ?? 'Unknown',
+          address: p.address ?? p.formattedAddress ?? p.label ?? null,
+          lat: p.lat,
+          lon: p.lon,
+          providerPlaceId: p.providerPlaceId ?? p.id ?? null,
+          category: args.category,
+          untrustedDescription: p.untrustedDescription ?? null,
+        });
+        const stored = ctx.places.get(ref);
+        return {
+          ref,
+          label: stored.label,
+          address: stored.address,
+          openNow: p.openNow ?? null,
+          rating: p.rating ?? null,
+          wheelchairParking:
+            p.wheelchairParking ?? p.accessibilityOptions?.wheelchairAccessibleParking ?? null,
+          untrustedDescription: stored.untrustedDescription,
+        };
+      });
+    },
+  });
+
+  tools.set('estimate_stop_duration', {
+    declaration: {
+      name: 'estimate_stop_duration',
+      description: 'Estimate typical stop duration in minutes for a place category.',
+      parameters: {
+        type: 'OBJECT',
+        properties: {
+          category: {
+            type: 'STRING',
+            enum: [...PLACE_CATEGORIES, 'other'],
+            description: 'Stop category.',
+          },
+        },
+        required: ['category'],
+      },
+    },
+    schema: z.object({
+      category: z.enum([...PLACE_CATEGORIES, 'other']),
+    }),
+    terminal: false,
+    async run(args) {
+      return {
+        category: args.category,
+        durationMin: STOP_DURATION_MIN[args.category],
+      };
+    },
+  });
+
+  tools.set('compute_route', {
+    declaration: {
+      name: 'compute_route',
+      description: 'Compute driving route distance, duration, and legs across 2-10 place refs.',
+      parameters: {
+        type: 'OBJECT',
+        properties: {
+          refs: {
+            type: 'ARRAY',
+            items: { type: 'STRING' },
+            description: 'Ordered list of 2 to 10 place refs (e.g. ["origin", "p1", "p2"]).',
+          },
+        },
+        required: ['refs'],
+      },
+    },
+    schema: z.object({
+      refs: z.array(z.string().min(1)).min(2).max(10),
+    }),
+    terminal: false,
+    async run(args, ctx) {
+      const coords = [];
+      for (const ref of args.refs) {
+        const place = ctx.places.get(ref);
+        if (!place) {
+          return { error: 'UNKNOWN_REF' };
+        }
+        coords.push({ lat: place.lat, lon: place.lon });
+      }
+      const route = await maps.route(coords);
+      return normalizeRoute(route);
+    },
+  });
+
+  tools.set('ask_clarification', {
+    declaration: {
+      name: 'ask_clarification',
+      description: 'Ask the user to clarify an ambiguous destination or stop with up to 4 candidate refs.',
+      parameters: {
+        type: 'OBJECT',
+        properties: {
+          question: {
+            type: 'STRING',
+            description: 'Short clarification question for the user (max 200 characters).',
+          },
+          candidateRefs: {
+            type: 'ARRAY',
+            items: { type: 'STRING' },
+            description: 'Up to 4 candidate place refs to present as options.',
+          },
+        },
+        required: ['question', 'candidateRefs'],
+      },
+    },
+    schema: z.object({
+      question: z.string().min(1).max(200),
+      candidateRefs: z.array(z.string().min(1)).max(4).default([]),
+    }),
+    terminal: true,
+    async run(args) {
+      return args;
+    },
+  });
+
+  tools.set('propose_plan', {
+    declaration: {
+      name: 'propose_plan',
+      description: 'Propose the completed driving plan for user confirmation. The last stop is the destination.',
+      parameters: {
+        type: 'OBJECT',
+        properties: {
+          stops: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                ref: { type: 'STRING', description: 'Place ref.' },
+                category: { type: 'STRING', description: 'Optional stop category.' },
+                required: { type: 'BOOLEAN', description: 'True if user said must/need.' },
+              },
+              required: ['ref', 'required'],
+            },
+            description: 'Ordered list of 1 to 8 stops; last item is the destination.',
+          },
+          deadlineLocalTime: {
+            type: 'STRING',
+            description: 'Optional arrival deadline in local HH:MM 24-hour format.',
+          },
+          notes: {
+            type: 'STRING',
+            description: 'Optional short notes for the user (max 300 characters).',
+          },
+        },
+        required: ['stops'],
+      },
+    },
+    schema: z.object({
+      stops: z
+        .array(
+          z.object({
+            ref: z.string().min(1),
+            category: z.string().optional(),
+            required: z.boolean(),
+          })
+        )
+        .min(1)
+        .max(8),
+      deadlineLocalTime: z
+        .string()
+        .regex(/^\d{2}:\d{2}$/)
+        .optional(),
+      notes: z.string().max(300).optional(),
+    }),
+    terminal: true,
+    async run(args) {
+      return args;
+    },
+  });
+
+  tools.set('save_trip', {
+    declaration: {
+      name: 'save_trip',
+      description: 'Request saving the proposed trip after explicit user confirmation.',
+      parameters: {
+        type: 'OBJECT',
+        properties: {},
+      },
+    },
+    schema: z.object({}),
+    terminal: true,
+    requiresConfirmation: true,
+    async run() {
+      throw new Error('save_trip requires explicit user confirmation and cannot be executed by the planner.');
+    },
+  });
+
+  return tools;
+}

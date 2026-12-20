@@ -6,3 +6,12 @@ export class ProviderError extends Error {
     this.code = code;
   }
 }
+
+export class AiError extends Error {
+  constructor(message, { status = 502, code = 'AI_ERROR' } = {}) {
+    super(message);
+    this.name = 'AiError';
+    this.status = status;
+    this.code = code;
+  }
+}
