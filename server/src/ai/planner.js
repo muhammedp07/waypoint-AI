@@ -112,7 +112,8 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
           tools: declarations,
         });
       } catch (err) {
-        const code = err instanceof AiError ? err.code : 'AI_ERROR';
+        console.error('[planner]', err?.name, err?.code, err?.message, err?.stack?.split('\n')[1]);
+        const code = err?.code ?? 'INTERNAL';
         emitLog({ startMs, success: false, toolCalls, errorCode: code });
         return { status: 'failed', fallback: 'manual_entry', code };
       }
@@ -220,6 +221,7 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
               computeRouteTool.run({ refs: ['origin', ...resolvedStops.map((s) => s.ref)] }, ctx)
             );
           } catch (err) {
+            console.error('[planner]', err?.name, err?.code, err?.message, err?.stack?.split('\n')[1]);
             const code = err instanceof ProviderError ? err.code : 'PROVIDER_ERROR';
             toolCalls.push({ name, ok: false, errorCode: code });
             functionResponses.push({
@@ -256,7 +258,8 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
                     ctx
                   ),
               });
-            } catch {
+            } catch (err) {
+              console.error('[planner]', err?.name, err?.code, err?.message, err?.stack?.split('\n')[1]);
               altOptions = [];
             }
           }
@@ -294,6 +297,7 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
             },
           });
         } catch (err) {
+          console.error('[planner]', err?.name, err?.code, err?.message, err?.stack?.split('\n')[1]);
           const code = err instanceof ProviderError ? err.code : 'TOOL_ERROR';
           toolCalls.push({ name, ok: false, errorCode: code });
           functionResponses.push({
@@ -310,8 +314,9 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
       }
     }
 
-    emitLog({ startMs, success: false, toolCalls, errorCode: 'MAX_STEPS_EXCEEDED' });
-    return { status: 'failed', fallback: 'manual_entry', code: 'MAX_STEPS_EXCEEDED' };
+    console.error('[planner]', undefined, 'STEP_LIMIT', 'Step limit reached', undefined);
+    emitLog({ startMs, success: false, toolCalls, errorCode: 'STEP_LIMIT' });
+    return { status: 'failed', fallback: 'manual_entry', code: 'STEP_LIMIT' };
   }
 
   return { run };

@@ -21,7 +21,6 @@ export function createGeminiAdapter({ apiKey, model, timeoutMs = 10000 }) {
         },
         generationConfig: {
           temperature: 0.1,
-          thinkingConfig: { thinkingBudget: 0 },
         },
       };
 
@@ -37,6 +36,7 @@ export function createGeminiAdapter({ apiKey, model, timeoutMs = 10000 }) {
           signal: AbortSignal.timeout(timeoutMs),
         });
       } catch (err) {
+        console.error('[gemini] fetch failed', err?.name, err?.message);
         if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
           throw new AiError('AI request timed out.', { status: 504, code: 'AI_TIMEOUT' });
         }
@@ -44,6 +44,7 @@ export function createGeminiAdapter({ apiKey, model, timeoutMs = 10000 }) {
       }
 
       if (!res.ok) {
+        console.error('[gemini]', res.status, (await res.text()).slice(0, 500));
         if (res.status === 429) {
           throw new AiError('AI provider rate limited the request.', {
             status: 429,

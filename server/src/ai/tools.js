@@ -54,10 +54,10 @@ export function buildToolRegistry({ maps }) {
       name: 'geocode_place',
       description: 'Search for candidate places matching a text query near the origin.',
       parameters: {
-        type: 'OBJECT',
+        type: 'object',
         properties: {
           query: {
-            type: 'STRING',
+            type: 'string',
             description: 'Place name or address to search for (2-200 characters).',
           },
         },
@@ -95,19 +95,21 @@ export function buildToolRegistry({ maps }) {
       name: 'search_nearby_places',
       description: 'Search for nearby places of a given category around a previously referenced place.',
       parameters: {
-        type: 'OBJECT',
+        type: 'object',
         properties: {
           category: {
-            type: 'STRING',
+            type: 'string',
             enum: PLACE_CATEGORIES,
             description: 'Type of place to search for.',
           },
           nearRef: {
-            type: 'STRING',
+            type: 'string',
             description: 'Ref of an existing place (e.g. "origin" or "p1").',
           },
           radiusM: {
-            type: 'INTEGER',
+            type: 'integer',
+            minimum: 500,
+            maximum: 20000,
             description: 'Search radius in meters (500-20000, default 5000).',
           },
         },
@@ -159,10 +161,10 @@ export function buildToolRegistry({ maps }) {
       name: 'estimate_stop_duration',
       description: 'Estimate typical stop duration in minutes for a place category.',
       parameters: {
-        type: 'OBJECT',
+        type: 'object',
         properties: {
           category: {
-            type: 'STRING',
+            type: 'string',
             enum: [...PLACE_CATEGORIES, 'other'],
             description: 'Stop category.',
           },
@@ -187,11 +189,13 @@ export function buildToolRegistry({ maps }) {
       name: 'compute_route',
       description: 'Compute driving route distance, duration, and legs across 2-10 place refs.',
       parameters: {
-        type: 'OBJECT',
+        type: 'object',
         properties: {
           refs: {
-            type: 'ARRAY',
-            items: { type: 'STRING' },
+            type: 'array',
+            items: { type: 'string' },
+            minItems: 2,
+            maxItems: 10,
             description: 'Ordered list of 2 to 10 place refs (e.g. ["origin", "p1", "p2"]).',
           },
         },
@@ -221,15 +225,16 @@ export function buildToolRegistry({ maps }) {
       name: 'ask_clarification',
       description: 'Ask the user to clarify an ambiguous destination or stop with up to 4 candidate refs.',
       parameters: {
-        type: 'OBJECT',
+        type: 'object',
         properties: {
           question: {
-            type: 'STRING',
+            type: 'string',
             description: 'Short clarification question for the user (max 200 characters).',
           },
           candidateRefs: {
-            type: 'ARRAY',
-            items: { type: 'STRING' },
+            type: 'array',
+            items: { type: 'string' },
+            maxItems: 4,
             description: 'Up to 4 candidate place refs to present as options.',
           },
         },
@@ -251,27 +256,29 @@ export function buildToolRegistry({ maps }) {
       name: 'propose_plan',
       description: 'Propose the completed driving plan for user confirmation. The last stop is the destination.',
       parameters: {
-        type: 'OBJECT',
+        type: 'object',
         properties: {
           stops: {
-            type: 'ARRAY',
+            type: 'array',
+            minItems: 1,
+            maxItems: 8,
             items: {
-              type: 'OBJECT',
+              type: 'object',
               properties: {
-                ref: { type: 'STRING', description: 'Place ref.' },
-                category: { type: 'STRING', description: 'Optional stop category.' },
-                required: { type: 'BOOLEAN', description: 'True if user said must/need.' },
+                ref: { type: 'string', description: 'Place ref.' },
+                category: { type: 'string', description: 'Optional stop category.' },
+                required: { type: 'boolean', description: 'True if user said must/need.' },
               },
               required: ['ref', 'required'],
             },
             description: 'Ordered list of 1 to 8 stops; last item is the destination.',
           },
           deadlineLocalTime: {
-            type: 'STRING',
+            type: 'string',
             description: 'Optional arrival deadline in local HH:MM 24-hour format.',
           },
           notes: {
-            type: 'STRING',
+            type: 'string',
             description: 'Optional short notes for the user (max 300 characters).',
           },
         },
@@ -305,10 +312,6 @@ export function buildToolRegistry({ maps }) {
     declaration: {
       name: 'save_trip',
       description: 'Request saving the proposed trip after explicit user confirmation.',
-      parameters: {
-        type: 'OBJECT',
-        properties: {},
-      },
     },
     schema: z.object({}),
     terminal: true,
