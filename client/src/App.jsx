@@ -565,6 +565,11 @@ export default function App() {
           {aiState?.status === 'needs_clarification' && (
             <div className="result-box" style={{ marginTop: '8px' }}>
               <p><b>{aiState.question}</b></p>
+              {aiState.enforcedBy === 'server' && (
+                <p className="muted" style={{ marginTop: '-4px', fontSize: '0.85em' }}>
+                  Several places match - please pick one.
+                </p>
+              )}
               <ul className="cands">
                 {(aiState.options ?? []).map((opt) => (
                   <li key={opt.ref}>
@@ -808,8 +813,8 @@ export default function App() {
               <ul className="legs">
                 {route.legs.map((leg, i) => {
                   const total = routeWaypoints?.length ?? 0;
-                  const fromName = total ? waypointShortName(i, total) : `Point ${i + 1}`;
-                  const toName = total ? waypointShortName(i + 1, total) : `Point ${i + 2}`;
+                  const fromName = routeWaypoints?.[i]?.label || (total ? waypointShortName(i, total) : `Point ${i + 1}`);
+                  const toName = routeWaypoints?.[i + 1]?.label || (total ? waypointShortName(i + 1, total) : `Point ${i + 2}`);
                   return (
                     <li key={i}>
                       <span>{fromName} → {toName}</span>

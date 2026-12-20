@@ -33,6 +33,8 @@ cd client && npm install && npm run dev     # terminal 2, http://localhost:5173
 - Idempotent trip saves (`Idempotency-Key` header), per-user authorization on every query
 - Input validation (zod), rate limiting, provider errors mapped to clear 4xx/5xx codes, in-memory places cache
 - AI trip planner (Capability A): Gemini function calling in forced-tool mode with an allow-list; zod-validated arguments; place refs instead of model-supplied coordinates; 1 retry per tool and max 8 steps; deterministic deadline feasibility with alternatives; user confirmation before save; fallback to manual entry on AI failure or timeout.
+- Server-enforced clarification: generic destinations with multiple matches always ask the user, even if the model tries to guess.
+- Plans are saved only after explicit user confirmation.
 
 ## REST API
 All endpoints except `/api/health`, `/api/health/db`, and `POST /api/session` require `Authorization: Bearer <token>`.

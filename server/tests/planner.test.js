@@ -446,3 +446,137 @@ test('9. logEvent payload contains no userText, args, or coordinates', async () 
   assert.ok(!serialized.includes(String(ORIGIN.lat)));
   assert.ok(!serialized.includes(String(ORIGIN.lon)));
 });
+
+test('10. generic "the mall" with 3 results forces needs_clarification even if model calls propose_plan', async () => {
+  let routeCalls = 0;
+  const loggedEvents = [];
+  const maps = {
+    async geocode() {
+      return [
+        { id: 'm1', label: 'Avalon Mall', address: '48 Kenmount Rd', lat: 47.558, lon: -52.752 },
+        { id: 'm2', label: 'Village Shopping Centre', address: '430 Topsail Rd', lat: 47.541, lon: -52.749 },
+        { id: 'm3', label: 'Mount Pearl Square', address: '760 Topsail Rd', lat: 47.526, lon: -52.785 },
+      ];
+    },
+    async searchNearby() {
+      return [];
+    },
+    async route() {
+      routeCalls += 1;
+      return { distanceM: 5000, durationS: 600, legs: [{ distanceM: 5000, durationS: 600 }] };
+    },
+  };
+
+  const model = createFakeModel([
+    { name: 'geocode_place', args: { query: 'the mall' } },
+    { name: 'propose_plan', args: { stops: [{ ref: 'p2', required: true }] } },
+  ]);
+
+  const tools = buildToolRegistry({ maps });
+  const planner = createPlanner({
+    model,
+    tools,
+    prompt,
+    maxSteps: 8,
+    logEvent: (evt) => loggedEvents.push(evt),
+  });
+
+  const res = await planner.run({
+    userText: 'Take me to the mall',
+    origin: ORIGIN,
+    clientNowIso: NOW_ISO,
+  });
+
+  // Verify geocode_place returned { count, places } to the model
+  const geocodeResponse = getLastFunctionResponses(model.seenContents[1])[0];
+  assert.equal(geocodeResponse.name, 'geocode_place');
+  assert.equal(geocodeResponse.response.result.count, 3);
+  assert.equal(geocodeResponse.response.result.places.length, 3);
+
+  assert.equal(res.status, 'needs_clarification');
+  assert.equal(res.enforcedBy, 'server');
+  assert.equal(res.question, 'Which mall did you mean?');
+  assert.equal(res.options.length, 3);
+  assert.equal(routeCalls, 0);
+  assert.equal(loggedEvents[0].errorCode, 'CLARIFICATION_ENFORCED');
+  assert.ok(loggedEvents[0].toolCalls.some((tc) => tc.errorCode === 'CLARIFICATION_ENFORCED'));
+});
+
+test('11. specific "Avalon Mall" with 2 results proceeds to awaiting_confirmation', async () => {
+  const maps = {
+    async geocode() {
+      return [
+        { id: 'm1', label: 'Avalon Mall', address: '48 Kenmount Rd', lat: 47.558, lon: -52.752 },
+        { id: 'm2', label: 'Avalon Mall Parking', address: '48 Kenmount Rd', lat: 47.559, lon: -52.753 },
+      ];
+    },
+    async searchNearby() {
+      return [];
+    },
+    async route() {
+      return { distanceM: 4500, durationS: 540, legs: [{ distanceM: 4500, durationS: 540 }] };
+    },
+  };
+
+  const model = createFakeModel([
+    { name: 'geocode_place', args: { query: 'Avalon Mall' } },
+    { name: 'propose_plan', args: { stops: [{ ref: 'p1', required: true }] } },
+  ]);
+
+  const tools = buildToolRegistry({ maps });
+  const planner = createPlanner({ model, tools, prompt, maxSteps: 8 });
+
+  const res = await planner.run({
+    userText: 'Take me to Avalon Mall',
+    origin: ORIGIN,
+    clientNowIso: NOW_ISO,
+  });
+
+  assert.equal(res.status, 'awaiting_confirmation');
+  assert.equal(res.plan.stops[0].ref, 'p1');
+});
+
+test('12. after answering with p2, propose_plan with p2 returns awaiting_confirmation', async () => {
+  const maps = {
+    async geocode() {
+      return [
+        { id: 'm1', label: 'Avalon Mall', address: '48 Kenmount Rd', lat: 47.558, lon: -52.752 },
+        { id: 'm2', label: 'Village Shopping Centre', address: '430 Topsail Rd', lat: 47.541, lon: -52.749 },
+        { id: 'm3', label: 'Mount Pearl Square', address: '760 Topsail Rd', lat: 47.526, lon: -52.785 },
+      ];
+    },
+    async searchNearby() {
+      return [];
+    },
+    async route() {
+      return { distanceM: 6200, durationS: 660, legs: [{ distanceM: 6200, durationS: 660 }] };
+    },
+  };
+
+  const model = createFakeModel([
+    { name: 'geocode_place', args: { query: 'the mall' } },
+    { name: 'propose_plan', args: { stops: [{ ref: 'p2', required: true }] } },
+    { name: 'propose_plan', args: { stops: [{ ref: 'p2', required: true }] } },
+  ]);
+
+  const tools = buildToolRegistry({ maps });
+  const planner = createPlanner({ model, tools, prompt, maxSteps: 8 });
+
+  const first = await planner.run({
+    userText: 'Take me to the mall',
+    origin: ORIGIN,
+    clientNowIso: NOW_ISO,
+  });
+  assert.equal(first.status, 'needs_clarification');
+  assert.equal(first.enforcedBy, 'server');
+
+  const second = await planner.run({
+    userText: 'User chose p2',
+    origin: ORIGIN,
+    clientNowIso: NOW_ISO,
+    history: first.state,
+  });
+  assert.equal(second.status, 'awaiting_confirmation');
+  assert.equal(second.plan.stops[0].ref, 'p2');
+  assert.equal(second.plan.stops[0].label, 'Village Shopping Centre');
+});

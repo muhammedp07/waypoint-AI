@@ -70,7 +70,7 @@ export function buildToolRegistry({ maps }) {
     terminal: false,
     async run(args, ctx) {
       const results = await maps.geocode(args.query, ctx.origin);
-      return (results ?? []).map((p) => {
+      const places = (results ?? []).map((p) => {
         const ref = ctx.addPlace({
           label: p.label ?? p.address ?? 'Unknown',
           address: p.address ?? p.formattedAddress ?? p.label ?? null,
@@ -87,6 +87,11 @@ export function buildToolRegistry({ maps }) {
           address: stored.address,
         };
       });
+      const refs = places.map((p) => p.ref);
+      if (Array.isArray(ctx.geocodeCalls)) {
+        ctx.geocodeCalls.push({ query: args.query, refs });
+      }
+      return { count: places.length, places };
     },
   });
 

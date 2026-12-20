@@ -1,14 +1,16 @@
-import { AiError, ProviderError } from '../errors.js';
+import { ProviderError } from '../errors.js';
 import { getStopDurationMin } from './tools.js';
 import { alternatives, deadlineFromLocal, evaluatePlan } from '../planning/feasibility.js';
+import { needsClarification, normalizeQuery } from '../planning/ambiguity.js';
 
 const RETRY_DELAY_MS = 300;
+const USER_CHOSE_RE = /^User chose (\S+)$/i;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function createContext(origin, initialPlaces = []) {
+function createContext(origin, initialPlaces = [], initialGeocodeCalls = [], initialUserChosenRefs = []) {
   const places = new Map();
   let nextRefNum = 1;
 
@@ -33,6 +35,12 @@ function createContext(origin, initialPlaces = []) {
   };
   places.set('origin', originEntry);
 
+  const geocodeCalls = initialGeocodeCalls.map((c) => ({
+    query: c.query,
+    refs: Array.isArray(c.refs) ? c.refs.slice() : [],
+  }));
+  const userChosenRefs = new Set(initialUserChosenRefs);
+
   function addPlace(place) {
     const ref = `p${nextRefNum}`;
     nextRefNum += 1;
@@ -49,14 +57,28 @@ function createContext(origin, initialPlaces = []) {
     return ref;
   }
 
-  return { origin: originEntry, places, addPlace };
+  return { origin: originEntry, places, geocodeCalls, userChosenRefs, addPlace };
 }
 
-function buildState(contents, places) {
+function buildState(contents, ctx) {
   return {
     contents: contents.slice(),
-    places: Array.from(places.values()),
+    places: Array.from(ctx.places.values()),
+    geocodeCalls: ctx.geocodeCalls.map((c) => ({ query: c.query, refs: c.refs.slice() })),
+    userChosenRefs: Array.from(ctx.userChosenRefs),
   };
+}
+
+function findAmbiguousGeocodeCall(stops, ctx) {
+  for (const stop of stops) {
+    if (ctx.userChosenRefs.has(stop.ref)) continue;
+    for (const call of ctx.geocodeCalls) {
+      if (call.refs.includes(stop.ref) && needsClarification({ query: call.query, results: call.refs })) {
+        return call;
+      }
+    }
+  }
+  return null;
 }
 
 async function runWithRetry(fn) {
@@ -69,7 +91,7 @@ async function runWithRetry(fn) {
   }
 }
 
-export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = () => {} }) {
+export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = () => { } }) {
   const declarations = Array.from(tools.values()).map((t) => t.declaration);
 
   function emitLog({ startMs, success, toolCalls, errorCode }) {
@@ -90,7 +112,20 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
 
     const initialPlaces =
       history && !Array.isArray(history) && Array.isArray(history.places) ? history.places : [];
-    const ctx = createContext(origin, initialPlaces);
+    const initialGeocodeCalls =
+      history && !Array.isArray(history) && Array.isArray(history.geocodeCalls)
+        ? history.geocodeCalls
+        : [];
+    const initialUserChosenRefs =
+      history && !Array.isArray(history) && Array.isArray(history.userChosenRefs)
+        ? history.userChosenRefs
+        : [];
+    const ctx = createContext(origin, initialPlaces, initialGeocodeCalls, initialUserChosenRefs);
+
+    const choseMatch = typeof userText === 'string' ? USER_CHOSE_RE.exec(userText.trim()) : null;
+    if (choseMatch) {
+      ctx.userChosenRefs.add(choseMatch[1]);
+    }
 
     const priorContents = Array.isArray(history)
       ? history.slice()
@@ -180,7 +215,7 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
             status: 'needs_clarification',
             question: parsed.data.question,
             options,
-            state: buildState(contents, ctx.places),
+            state: buildState(contents, ctx),
           };
         }
 
@@ -196,6 +231,25 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
               },
             });
             continue;
+          }
+
+          const ambiguousCall = findAmbiguousGeocodeCall(rawStops, ctx);
+          if (ambiguousCall) {
+            const normalizedQuery = normalizeQuery(ambiguousCall.query);
+            const options = ambiguousCall.refs
+              .slice(0, 4)
+              .map((ref) => ctx.places.get(ref))
+              .filter(Boolean)
+              .map((p) => ({ ref: p.ref, label: p.label, address: p.address }));
+            toolCalls.push({ name, ok: false, errorCode: 'CLARIFICATION_ENFORCED' });
+            emitLog({ startMs, success: true, toolCalls, errorCode: 'CLARIFICATION_ENFORCED' });
+            return {
+              status: 'needs_clarification',
+              question: `Which ${normalizedQuery} did you mean?`,
+              options,
+              state: buildState(contents, ctx),
+              enforcedBy: 'server',
+            };
           }
 
           const lastIdx = rawStops.length - 1;
@@ -275,7 +329,7 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
           lastProposal = {
             status: 'awaiting_confirmation',
             plan,
-            state: buildState(contents, ctx.places),
+            state: buildState(contents, ctx),
           };
 
           toolCalls.push({ name, ok: true, errorCode: null });
@@ -314,9 +368,9 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
       }
     }
 
-    console.error('[planner]', undefined, 'STEP_LIMIT', 'Step limit reached', undefined);
-    emitLog({ startMs, success: false, toolCalls, errorCode: 'STEP_LIMIT' });
-    return { status: 'failed', fallback: 'manual_entry', code: 'STEP_LIMIT' };
+    console.error('[planner]', undefined, 'MAX_STEPS_EXCEEDED', 'Step limit reached', undefined);
+    emitLog({ startMs, success: false, toolCalls, errorCode: 'MAX_STEPS_EXCEEDED' });
+    return { status: 'failed', fallback: 'manual_entry', code: 'MAX_STEPS_EXCEEDED' };
   }
 
   return { run };

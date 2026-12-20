@@ -96,7 +96,6 @@ export function createPendingStore({ ttlMs = PENDING_PLAN_TTL_MS } = {}) {
 }
 
 function createDefaultPlanner(mapsProvider) {
-  console.log('[planner] model configured:', Boolean(config.GEMINI_API_KEY), config.GEMINI_MODEL);
   if (!config.GEMINI_API_KEY || !config.GEMINI_MODEL) {
     return {
       async run() {
