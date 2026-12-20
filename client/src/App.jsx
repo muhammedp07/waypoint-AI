@@ -35,6 +35,70 @@ function formatDate(value) {
   });
 }
 
+function formatTime(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleTimeString(undefined, {
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+}
+
+function toLocalIsoWithOffset(date = new Date()) {
+  const pad = (n) => String(Math.floor(Math.abs(n))).padStart(2, '0');
+  const offsetMin = -date.getTimezoneOffset();
+  const sign = offsetMin >= 0 ? '+' : '-';
+  return (
+    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
+    `T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}` +
+    `${sign}${pad(offsetMin / 60)}:${pad(offsetMin % 60)}`
+  );
+}
+
+async function postPlanApi(path, body, extraHeaders = {}) {
+  const token = await ensureSession();
+  const res = await fetch(`/api${path}`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      ...extraHeaders,
+    },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(data?.error?.message ?? `Request failed (${res.status})`);
+  return data;
+}
+
+function Spinner() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="3"
+      aria-label="Loading"
+      style={{ verticalAlign: 'middle', marginRight: '6px' }}
+    >
+      <circle cx="12" cy="12" r="9" opacity="0.25" />
+      <path d="M21 12a9 9 0 0 0-9-9">
+        <animateTransform
+          attributeName="transform"
+          type="rotate"
+          from="0 12 12"
+          to="360 12 12"
+          dur="0.8s"
+          repeatCount="indefinite"
+        />
+      </path>
+    </svg>
+  );
+}
+
 function toTripStop(place) {
   const isProvider = Boolean(place.source);
   return {
@@ -125,6 +189,13 @@ export default function App() {
   const [deletingId, setDeletingId] = useState(null);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [clearingAll, setClearingAll] = useState(false);
+
+  const [aiText, setAiText] = useState('');
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiError, setAiError] = useState('');
+  const [aiState, setAiState] = useState(null);
+  const [selectedAltIndex, setSelectedAltIndex] = useState(null);
+  const [confirmingPlan, setConfirmingPlan] = useState(false);
 
   const tripStopsCacheRef = useRef(new Map());
 
@@ -332,6 +403,118 @@ export default function App() {
     }
   }
 
+  async function drawPlanRoute(planStops, planRoute) {
+    if (!origin || !Array.isArray(planStops) || planStops.length === 0) return;
+    const waypoints = [origin, ...planStops];
+    if (planRoute?.geometry?.length) {
+      setRoute(planRoute);
+      setRouteWaypoints(waypoints);
+      return;
+    }
+    try {
+      const fetched = await getRoute(waypoints);
+      setRoute(fetched);
+      setRouteWaypoints(waypoints);
+    } catch {
+      // Non-fatal: confirmation card still displays totals and stops.
+    }
+  }
+
+  async function applyAiResponse(data) {
+    setAiState(data);
+    setSelectedAltIndex(null);
+    if (data?.status === 'awaiting_confirmation' && data.plan) {
+      await drawPlanRoute(data.plan.stops, data.plan.route);
+    }
+  }
+
+  async function handlePlan() {
+    setAiError('');
+    if (!origin) {
+      setAiError('Set a start first');
+      return;
+    }
+    if (aiText.trim().length < 3) {
+      setAiError('Describe your trip (at least 3 characters).');
+      return;
+    }
+    setAiBusy(true);
+    setSaveStatus('idle');
+    try {
+      const data = await postPlanApi('/plan', {
+        text: aiText.trim(),
+        origin: { lat: origin.lat, lon: origin.lon, label: origin.label },
+        clientNowIso: toLocalIsoWithOffset(new Date()),
+      });
+      await applyAiResponse(data);
+    } catch (e) {
+      setAiError(e.message);
+    } finally {
+      setAiBusy(false);
+    }
+  }
+
+  async function handlePlanAnswer(ref) {
+    if (!aiState?.planId || aiBusy) return;
+    setAiError('');
+    setAiBusy(true);
+    try {
+      const data = await postPlanApi(`/plan/${aiState.planId}/answer`, { ref });
+      await applyAiResponse(data);
+    } catch (e) {
+      setAiError(e.message);
+    } finally {
+      setAiBusy(false);
+    }
+  }
+
+  async function handleSelectAlternative(index) {
+    const alt = aiState?.plan?.alternatives?.[index];
+    if (!alt) return;
+    setSelectedAltIndex(index);
+    await drawPlanRoute(alt.stops, alt.route);
+  }
+
+  async function handleConfirmPlan() {
+    if (!aiState?.planId || aiState.status !== 'awaiting_confirmation' || confirmingPlan) return;
+    setAiError('');
+    setConfirmingPlan(true);
+    try {
+      const body = selectedAltIndex !== null ? { alternativeIndex: selectedAltIndex } : {};
+      const data = await postPlanApi(`/plan/${aiState.planId}/confirm`, body, {
+        'Idempotency-Key': crypto.randomUUID(),
+      });
+      const saved = data.trip;
+      if (saved?.stops) {
+        tripStopsCacheRef.current.set(saved.id, saved.stops);
+      }
+      setHistory((prev) => {
+        const entry = { ...saved, stopsLoading: false };
+        const exists = prev.some((t) => t.id === saved.id);
+        return exists ? prev.map((t) => (t.id === saved.id ? entry : t)) : [entry, ...prev];
+      });
+      setSaveStatus('saved');
+      setAiState(null);
+      setSelectedAltIndex(null);
+    } catch (e) {
+      setAiError(e.message);
+    } finally {
+      setConfirmingPlan(false);
+    }
+  }
+
+  const activePlan =
+    aiState?.status === 'awaiting_confirmation' && aiState.plan
+      ? selectedAltIndex !== null && aiState.plan.alternatives?.[selectedAltIndex]
+        ? {
+            ...aiState.plan,
+            stops: aiState.plan.alternatives[selectedAltIndex].stops,
+            route: aiState.plan.alternatives[selectedAltIndex].route,
+            feasibility: aiState.plan.alternatives[selectedAltIndex].feasibility,
+          }
+        : aiState.plan
+      : null;
+
   const locMsg = {
     idle: 'Location not requested yet.',
     requesting: 'Waiting for location permission...',
@@ -345,6 +528,157 @@ export default function App() {
     <div className="app">
       <aside className="panel">
         <h1>Hariat Nav</h1>
+
+        <section>
+          <label htmlFor="ask-ai-input"><b>Ask AI</b></label>
+          <textarea
+            id="ask-ai-input"
+            rows={3}
+            value={aiText}
+            onChange={(e) => setAiText(e.target.value)}
+            placeholder="e.g. Drive to Avalon Mall, grab gas first, arrive by 4:30 PM"
+            style={{ width: '100%', boxSizing: 'border-box', marginTop: '6px', marginBottom: '6px' }}
+          />
+          <div className="row">
+            <button
+              type="button"
+              className="primary grow"
+              disabled={aiBusy}
+              onClick={handlePlan}
+            >
+              {aiBusy ? (
+                <>
+                  <Spinner />
+                  Planning...
+                </>
+              ) : (
+                'Plan'
+              )}
+            </button>
+          </div>
+          {aiError && <p className="error">{aiError}</p>}
+
+          {aiState?.status === 'failed' && (
+            <p className="error">AI planner unavailable - enter your stops manually</p>
+          )}
+
+          {aiState?.status === 'needs_clarification' && (
+            <div className="result-box" style={{ marginTop: '8px' }}>
+              <p><b>{aiState.question}</b></p>
+              {aiState.enforcedBy === 'server' && (
+                <p className="muted" style={{ marginTop: '-4px', fontSize: '0.85em' }}>
+                  Several places match - please pick one.
+                </p>
+              )}
+              <ul className="cands">
+                {(aiState.options ?? []).map((opt) => (
+                  <li key={opt.ref}>
+                    <button
+                      type="button"
+                      disabled={aiBusy}
+                      onClick={() => handlePlanAnswer(opt.ref)}
+                    >
+                      {opt.label}{opt.address && opt.address !== opt.label ? ` — ${opt.address}` : ''}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {activePlan && (
+            <div className="result-box" style={{ marginTop: '8px' }}>
+              <ul className="stops-list">
+                {(activePlan.stops ?? []).map((stop, idx) => (
+                  <li key={`${stop.ref}-${idx}`} className="stop-item">
+                    <div className="stop-header">
+                      <span className="stop-badge">{idx + 1}</span>
+                      <span className="stop-label">{stop.label}</span>
+                    </div>
+                    <div className="muted" style={{ fontSize: '0.85em', marginTop: '2px' }}>
+                      <span
+                        style={{
+                          display: 'inline-block',
+                          padding: '1px 6px',
+                          borderRadius: '10px',
+                          marginRight: '6px',
+                          background: stop.required ? '#dbeafe' : '#f3f4f6',
+                          color: stop.required ? '#1d4ed8' : '#374151',
+                        }}
+                      >
+                        {stop.required ? 'required' : 'optional'}
+                      </span>
+                      {stop.durationMin > 0 ? `${stop.durationMin} min` : 'Destination'}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+
+              <p className="result">
+                {activePlan.feasibility?.totalMin ?? 0} min total
+                {activePlan.feasibility?.arrivalAt ? ` · Arrives ${formatTime(activePlan.feasibility.arrivalAt)}` : ''}
+              </p>
+
+              {activePlan.feasibility?.feasible ? (
+                <p className="saved-msg">
+                  Arrives {formatTime(activePlan.feasibility.arrivalAt)}
+                  {activePlan.feasibility.slackMin !== null
+                    ? `, ${activePlan.feasibility.slackMin} min before deadline`
+                    : ''}
+                </p>
+              ) : (
+                <div
+                  style={{
+                    background: '#fef2f2',
+                    border: '1px solid #fecaca',
+                    color: '#991b1b',
+                    padding: '8px',
+                    borderRadius: '6px',
+                    marginTop: '8px',
+                  }}
+                >
+                  {(activePlan.feasibility?.reasons ?? []).map((reason, idx) => (
+                    <p key={idx} style={{ margin: '0 0 4px 0' }}>{reason}</p>
+                  ))}
+                  {aiState.plan?.alternatives?.length > 0 && (
+                    <ul className="cands" style={{ marginTop: '6px' }}>
+                      {aiState.plan.alternatives.map((alt, idx) => (
+                        <li key={idx}>
+                          <button
+                            type="button"
+                            disabled={aiBusy || confirmingPlan}
+                            onClick={() => handleSelectAlternative(idx)}
+                          >
+                            Drop {alt.droppedStop?.label ?? 'stop'} ({alt.totalMin} min
+                            {alt.feasible ? ', feasible' : `, ${Math.abs(alt.slackMin ?? 0)} min late`})
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+
+              <div className="row" style={{ marginTop: '8px' }}>
+                <button
+                  type="button"
+                  className="primary grow"
+                  disabled={confirmingPlan || aiBusy}
+                  onClick={handleConfirmPlan}
+                >
+                  {confirmingPlan ? (
+                    <>
+                      <Spinner />
+                      Confirming...
+                    </>
+                  ) : (
+                    'Confirm'
+                  )}
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
 
         <section>
           <button onClick={requestLocation} disabled={locStatus === 'requesting'}>Use my location</button>
@@ -479,8 +813,8 @@ export default function App() {
               <ul className="legs">
                 {route.legs.map((leg, i) => {
                   const total = routeWaypoints?.length ?? 0;
-                  const fromName = total ? waypointShortName(i, total) : `Point ${i + 1}`;
-                  const toName = total ? waypointShortName(i + 1, total) : `Point ${i + 2}`;
+                  const fromName = routeWaypoints?.[i]?.label || (total ? waypointShortName(i, total) : `Point ${i + 1}`);
+                  const toName = routeWaypoints?.[i + 1]?.label || (total ? waypointShortName(i + 1, total) : `Point ${i + 2}`);
                   return (
                     <li key={i}>
                       <span>{fromName} → {toName}</span>

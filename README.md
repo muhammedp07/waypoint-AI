@@ -32,12 +32,59 @@ cd client && npm install && npm run dev     # terminal 2, http://localhost:5173
 - Anonymous sessions (hashed bearer tokens), trip history with view/delete/delete-all
 - Idempotent trip saves (`Idempotency-Key` header), per-user authorization on every query
 - Input validation (zod), rate limiting, provider errors mapped to clear 4xx/5xx codes, in-memory places cache
+- AI trip planner (Capability A): Gemini function calling in forced-tool mode with an allow-list; zod-validated arguments; place refs instead of model-supplied coordinates; 1 retry per tool and max 8 steps; deterministic deadline feasibility with alternatives; user confirmation before save; fallback to manual entry on AI failure or timeout.
+- Server-enforced clarification: generic destinations with multiple matches always ask the user, even if the model tries to guess.
+- Plans are saved only after explicit user confirmation.
+
+## REST API
+All endpoints except `/api/health`, `/api/health/db`, and `POST /api/session` require `Authorization: Bearer <token>`.
+
+- `GET /api/health` — Basic server liveness check.
+- `GET /api/health/db` — Database connectivity check.
+- `POST /api/session` — Creates an anonymous user session and returns a bearer token (stores only its SHA-256 hash).
+- `POST /api/geocode` — Searches candidate places matching a text query with optional focus coordinates.
+- `POST /api/route` — Computes driving route geometry, distance, duration, and legs for 2–10 waypoints.
+- `POST /api/places/nearby` — Searches nearby places by category around a coordinate within a radius.
+- `POST /api/plan` — Runs the AI trip planner and returns `needs_clarification`, `awaiting_confirmation`, or `failed` with `fallback: "manual_entry"`.
+- `POST /api/plan/:planId/answer` — Resumes a pending clarification plan with `{ ref }` or `{ text }`.
+- `POST /api/plan/:planId/confirm` — Saves an `awaiting_confirmation` plan as a trip (`Idempotency-Key` required; stops sourced as `provider`) and deletes the pending plan.
+- `POST /api/trips` — Saves a trip with 2–10 stops (`Idempotency-Key` required).
+- `GET /api/trips` — Lists saved trips for the current session user.
+- `GET /api/trips/:id` — Returns a single saved trip and its stops if owned by the current user.
+- `DELETE /api/trips/:id` — Deletes a single saved trip if owned by the current user.
+- `DELETE /api/trips` — Deletes all saved trips for the current user.
+
+Example `POST /api/plan` request:
+```json
+{
+  "text": "Drive to Avalon Mall, grab gas first, arrive by 4:30 PM",
+  "origin": { "lat": 47.5615, "lon": -52.7126, "label": "Downtown" },
+  "clientNowIso": "2026-12-19T16:00:00-03:30"
+}
+```
+
+Example `POST /api/plan` response (`200 OK`):
+```json
+{
+  "status": "awaiting_confirmation",
+  "planId": "8f14e45f-ceea-467a-8e34-6c5f9b4d7c12",
+  "plan": {
+    "stops": [
+      { "ref": "p2", "label": "Esso Station", "address": "100 Elizabeth Ave", "lat": 47.57, "lon": -52.73, "category": "gas_station", "required": true, "durationMin": 7 },
+      { "ref": "p1", "label": "Avalon Mall", "address": "48 Kenmount Rd", "lat": 47.558, "lon": -52.752, "category": null, "required": true, "durationMin": 0 }
+    ],
+    "route": { "distanceKm": 6.5, "durationMin": 12, "legs": [{ "distanceKm": 3.0, "durationMin": 6 }, { "distanceKm": 3.5, "durationMin": 6 }] },
+    "feasibility": { "arrivalAt": "2026-12-19T19:49:00.000Z", "totalMin": 19, "driveMin": 12, "stopMin": 7, "feasible": true, "slackMin": 11, "reasons": [] },
+    "alternatives": []
+  }
+}
+```
 
 ## Assumptions
 - Auth is anonymous-first: a random token is issued per browser. Only its SHA-256 hash is stored. No accounts or passwords.
 - Maps data is shown only on a Google map, to follow Google Maps Platform terms.
 
 ## AI tools used
-- Google Antigravity IDE with Gemini Flash (code generation from my prompts)
+- Google Antigravity IDE with Gemini Helium (code generation from my prompts)
 - Claude (planning, design review, prompt writing, debugging help)
 I reviewed, ran and tested all code. Each feature was verified manually and by the automated tests.

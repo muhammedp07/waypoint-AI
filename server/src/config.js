@@ -12,6 +12,7 @@ const schema = z.object({
   ORS_API_KEY: z.string().optional(),
   GEMINI_API_KEY: z.string().optional(),
   GEMINI_MODEL: z.string().optional(),
+  AI_MAX_STEPS: z.coerce.number().default(8),
   AI_TIMEOUT_MS: z.coerce.number().default(10000),
   CLIENT_ORIGIN: z.string().default('http://localhost:5173'),
 });

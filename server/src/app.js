@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import express from 'express';
 import helmet from 'helmet';
 import cors from 'cors';
@@ -6,9 +7,14 @@ import { z } from 'zod';
 import { maps } from './providers/maps/index.js';
 import { pool } from './db/pool.js';
 import * as defaultTripsRepo from './db/trips.js';
+import { insertEvalEvent } from './db/events.js';
 import { createRequireSession, createSessionHandler, defaultSessionStore } from './auth.js';
 import { config } from './config.js';
 import { ProviderError } from './errors.js';
+import { createGeminiAdapter } from './ai/gemini.js';
+import { buildToolRegistry } from './ai/tools.js';
+import * as plannerPromptV1 from './ai/prompts/planner.v1.js';
+import { createPlanner } from './ai/planner.js';
 
 const latLon = z.object({
   lat: z.number().min(-90).max(90),
@@ -44,6 +50,104 @@ const createTripBody = z.object({
   distanceM: z.number().int().nonnegative().nullable().optional(),
   durationS: z.number().int().nonnegative().nullable().optional(),
 });
+const planIdParam = z.string().min(1).max(100);
+const planBody = z.object({
+  text: z.string().trim().min(3).max(500),
+  origin: latLon.extend({ label: z.string().max(300).optional() }),
+  clientNowIso: z.string().min(1).max(60),
+});
+const planAnswerBody = z
+  .object({
+    ref: z.string().trim().min(1).max(50).optional(),
+    text: z.string().trim().min(1).max(500).optional(),
+  })
+  .refine((b) => Boolean(b.ref || b.text), { message: 'Either ref or text is required.' });
+const planConfirmBody = z
+  .object({
+    alternativeIndex: z.number().int().nonnegative().optional(),
+  })
+  .optional();
+
+const PENDING_PLAN_TTL_MS = 15 * 60 * 1000;
+
+export function createPendingStore({ ttlMs = PENDING_PLAN_TTL_MS } = {}) {
+  const entries = new Map();
+
+  function prune() {
+    const now = Date.now();
+    for (const [k, v] of entries.entries()) {
+      if (v.expiresAt <= now) entries.delete(k);
+    }
+  }
+
+  return {
+    set(planId, entry) {
+      prune();
+      entries.set(planId, { ...entry, expiresAt: Date.now() + ttlMs });
+    },
+    get(planId) {
+      prune();
+      return entries.get(planId) ?? null;
+    },
+    delete(planId) {
+      return entries.delete(planId);
+    },
+  };
+}
+
+function createDefaultPlanner(mapsProvider) {
+  if (!config.GEMINI_API_KEY || !config.GEMINI_MODEL) {
+    return {
+      async run() {
+        return { status: 'failed', fallback: 'manual_entry', code: 'AI_NOT_CONFIGURED' };
+      },
+    };
+  }
+  const model = createGeminiAdapter({
+    apiKey: config.GEMINI_API_KEY,
+    model: config.GEMINI_MODEL,
+    timeoutMs: config.AI_TIMEOUT_MS,
+  });
+  const tools = buildToolRegistry({ maps: mapsProvider });
+  return createPlanner({
+    model,
+    tools,
+    prompt: plannerPromptV1,
+    maxSteps: config.AI_MAX_STEPS,
+    logEvent: (evt) => {
+      insertEvalEvent(evt).catch(() => {});
+    },
+  });
+}
+
+function formatPlanResponse(planId, result) {
+  if (result.status === 'failed') {
+    return {
+      status: 'failed',
+      fallback: result.fallback ?? 'manual_entry',
+      code: result.code,
+    };
+  }
+  return {
+    status: result.status,
+    planId,
+    ...(result.question !== undefined ? { question: result.question } : {}),
+    ...(result.options !== undefined ? { options: result.options } : {}),
+    ...(result.plan !== undefined ? { plan: result.plan } : {}),
+  };
+}
+
+function toDistanceM(route) {
+  if (Number.isFinite(route?.distanceM)) return Math.round(route.distanceM);
+  if (Number.isFinite(route?.distanceKm)) return Math.round(route.distanceKm * 1000);
+  return null;
+}
+
+function toDurationS(route) {
+  if (Number.isFinite(route?.durationS)) return Math.round(route.durationS);
+  if (Number.isFinite(route?.durationMin)) return Math.round(route.durationMin * 60);
+  return null;
+}
 
 const ah = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
@@ -52,7 +156,12 @@ export function createApp({
   mapsProvider = maps,
   tripsRepo = defaultTripsRepo,
   sessionStore = defaultSessionStore,
+  planner,
+  pendingStore = createPendingStore(),
 } = {}) {
+  const activePlanner = planner ?? createDefaultPlanner(mapsProvider);
+  const confirmedPlans = createPendingStore();
+
   const app = express();
   app.use(helmet());
   app.use(cors({ origin: config.CLIENT_ORIGIN }));
@@ -87,6 +196,128 @@ export function createApp({
   app.post('/api/places/nearby', requireSession, ah(async (req, res) => {
     const { lat, lon, includedTypes, radiusM } = nearbyBody.parse(req.body);
     res.json({ places: await mapsProvider.searchNearby({ lat, lon }, { includedTypes, radiusM }) });
+  }));
+
+  app.post('/api/plan', requireSession, ah(async (req, res) => {
+    const body = planBody.parse(req.body);
+    const result = await activePlanner.run({
+      userText: body.text,
+      origin: body.origin,
+      clientNowIso: body.clientNowIso,
+    });
+    if (result.status === 'failed') {
+      return res.status(200).json(formatPlanResponse(null, result));
+    }
+    const planId = crypto.randomUUID();
+    pendingStore.set(planId, {
+      userId: req.userId,
+      status: result.status,
+      state: result.state ?? null,
+      plan: result.plan ?? null,
+      origin: body.origin,
+      rawRequest: body.text,
+      clientNowIso: body.clientNowIso,
+    });
+    return res.status(200).json(formatPlanResponse(planId, result));
+  }));
+
+  app.post('/api/plan/:planId/answer', requireSession, ah(async (req, res) => {
+    const planId = planIdParam.parse(req.params.planId);
+    const body = planAnswerBody.parse(req.body);
+    const pending = pendingStore.get(planId);
+    if (!pending || pending.userId !== req.userId) {
+      return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Plan not found.' } });
+    }
+    const userText = body.ref ? `User chose ${body.ref}` : body.text;
+    const result = await activePlanner.run({
+      userText,
+      origin: pending.origin,
+      clientNowIso: pending.clientNowIso ?? new Date().toISOString(),
+      history: pending.state,
+    });
+    if (result.status === 'failed') {
+      pendingStore.delete(planId);
+      return res.status(200).json(formatPlanResponse(null, result));
+    }
+    pendingStore.set(planId, {
+      ...pending,
+      status: result.status,
+      state: result.state ?? null,
+      plan: result.plan ?? null,
+    });
+    return res.status(200).json(formatPlanResponse(planId, result));
+  }));
+
+  app.post('/api/plan/:planId/confirm', requireSession, ah(async (req, res) => {
+    const planId = planIdParam.parse(req.params.planId);
+    const idempotencyKey = idempotencyKeyHeader.parse(req.get('Idempotency-Key'));
+    const body = planConfirmBody.parse(req.body);
+
+    const confirmCacheKey = `${req.userId}:${planId}:${idempotencyKey}`;
+    const alreadyConfirmed = confirmedPlans.get(confirmCacheKey);
+    if (alreadyConfirmed) {
+      const existingTrip = (await tripsRepo.getTrip(req.userId, alreadyConfirmed.tripId)) ?? alreadyConfirmed.trip;
+      return res.status(201).json({ trip: existingTrip });
+    }
+
+    const pending = pendingStore.get(planId);
+    if (!pending || pending.userId !== req.userId) {
+      return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Plan not found.' } });
+    }
+    if (pending.status !== 'awaiting_confirmation' || !pending.plan) {
+      return res.status(409).json({
+        error: { code: 'INVALID_STATE', message: 'Plan is not awaiting confirmation.' },
+      });
+    }
+
+    let selectedStops = pending.plan.stops ?? [];
+    let selectedRoute = pending.plan.route ?? null;
+    if (body?.alternativeIndex !== undefined) {
+      const alt = pending.plan.alternatives?.[body.alternativeIndex];
+      if (!alt) {
+        return res.status(400).json({
+          error: { code: 'VALIDATION', message: 'Invalid alternativeIndex.' },
+        });
+      }
+      selectedStops = alt.stops ?? selectedStops;
+      selectedRoute = alt.route ?? selectedRoute;
+    }
+
+    const providerName = config.MAPS_PROVIDER;
+    const originStop = pending.origin
+      ? [{
+          label: (pending.origin.label ?? 'Start').slice(0, 300),
+          lat: pending.origin.lat,
+          lon: pending.origin.lon,
+          provider: providerName,
+          providerPlaceId: null,
+          source: 'provider',
+        }]
+      : [];
+
+    const planStops = selectedStops.map((s) => ({
+      label: (s.label ?? s.address ?? 'Stop').slice(0, 300),
+      lat: s.lat,
+      lon: s.lon,
+      provider: s.provider ?? providerName,
+      providerPlaceId: s.providerPlaceId ?? null,
+      source: 'provider',
+    }));
+
+    const trip = await tripsRepo.createTrip({
+      userId: req.userId,
+      idempotencyKey,
+      rawRequest: pending.rawRequest ?? null,
+      plan: pending.plan,
+      stops: [...originStop, ...planStops],
+      distanceM: toDistanceM(selectedRoute),
+      durationS: toDurationS(selectedRoute),
+    });
+
+    pendingStore.delete(planId);
+    confirmedPlans.set(confirmCacheKey, { tripId: trip.id, trip });
+
+    return res.status(201).json({ trip });
   }));
 
   app.post('/api/trips', requireSession, ah(async (req, res) => {

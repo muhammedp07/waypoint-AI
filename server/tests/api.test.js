@@ -78,7 +78,13 @@ function createFakeTripsRepo() {
 async function withServer(mapsProvider, fn, deps = {}) {
   const sessionStore = deps.sessionStore ?? createFakeSessionStore();
   const tripsRepo = deps.tripsRepo ?? createFakeTripsRepo();
-  const server = createApp({ mapsProvider, tripsRepo, sessionStore }).listen(0);
+  const server = createApp({
+    mapsProvider,
+    tripsRepo,
+    sessionStore,
+    ...(deps.planner ? { planner: deps.planner } : {}),
+    ...(deps.pendingStore ? { pendingStore: deps.pendingStore } : {}),
+  }).listen(0);
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
     await fn(base, { sessionStore, tripsRepo });
@@ -285,4 +291,119 @@ test('maps cache calls provider once for two identical geocodes and does not cac
   await cached.route(wp);
   await cached.route(wp);
   assert.equal(routeCalls, 2);
+});
+
+const samplePlanRequest = {
+  text: 'Drive to Avalon Mall by 16:30',
+  origin: { lat: 47.5615, lon: -52.7126, label: 'Downtown' },
+  clientNowIso: '2026-12-19T16:00:00-03:30',
+};
+
+const sampleAwaitingPlan = {
+  status: 'awaiting_confirmation',
+  plan: {
+    stops: [
+      { ref: 'p1', label: 'Avalon Mall', address: '48 Kenmount Rd', lat: 47.558, lon: -52.752, required: true, durationMin: 0 },
+    ],
+    route: { distanceKm: 4.5, durationMin: 10, legs: [{ distanceKm: 4.5, durationMin: 10 }] },
+    feasibility: { arrivalAt: '2026-12-19T19:40:00.000Z', totalMin: 10, driveMin: 10, stopMin: 0, feasible: true, slackMin: 20, reasons: [] },
+    alternatives: [],
+  },
+  state: { contents: [], places: [] },
+};
+
+test('POST /api/plan/:planId/confirm by another user returns 404', async () => {
+  const planner = { async run() { return sampleAwaitingPlan; } };
+  await withServer(fakeMaps, async (base) => {
+    const tokenA = await createToken(base);
+    const tokenB = await createToken(base);
+
+    const planRes = await post(base, '/api/plan', samplePlanRequest, { token: tokenA });
+    assert.equal(planRes.status, 200);
+    const { planId, status } = await planRes.json();
+    assert.equal(status, 'awaiting_confirmation');
+    assert.ok(planId);
+
+    const confirmRes = await post(base, `/api/plan/${planId}/confirm`, {}, {
+      token: tokenB,
+      headers: { 'Idempotency-Key': 'confirm-key-other-user' },
+    });
+    assert.equal(confirmRes.status, 404);
+  }, { planner });
+});
+
+test('POST /api/plan/:planId/confirm twice with same Idempotency-Key returns same trip', async () => {
+  const planner = { async run() { return sampleAwaitingPlan; } };
+  await withServer(fakeMaps, async (base) => {
+    const token = await createToken(base);
+
+    const planRes = await post(base, '/api/plan', samplePlanRequest, { token });
+    assert.equal(planRes.status, 200);
+    const { planId } = await planRes.json();
+
+    const headers = { 'Idempotency-Key': 'confirm-key-same-123' };
+    const first = await post(base, `/api/plan/${planId}/confirm`, {}, { token, headers });
+    const second = await post(base, `/api/plan/${planId}/confirm`, {}, { token, headers });
+
+    assert.equal(first.status, 201);
+    assert.equal(second.status, 201);
+    const firstBody = await first.json();
+    const secondBody = await second.json();
+    assert.equal(firstBody.trip.id, secondBody.trip.id);
+    assert.ok(firstBody.trip.stops.every((s) => s.source === 'provider'));
+
+    // A different key after pending was deleted returns 404.
+    const third = await post(base, `/api/plan/${planId}/confirm`, {}, {
+      token,
+      headers: { 'Idempotency-Key': 'confirm-key-diff-456' },
+    });
+    assert.equal(third.status, 404);
+  }, { planner });
+});
+
+test('POST /api/plan returns HTTP 200 with fallback when planner fails', async () => {
+  const planner = {
+    async run() {
+      return { status: 'failed', fallback: 'manual_entry', code: 'AI_TIMEOUT' };
+    },
+  };
+  await withServer(fakeMaps, async (base) => {
+    const token = await createToken(base);
+    const res = await post(base, '/api/plan', samplePlanRequest, { token });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.status, 'failed');
+    assert.equal(body.fallback, 'manual_entry');
+  }, { planner });
+});
+
+test('POST /api/plan/:planId/answer resumes planner with User chose <ref>', async () => {
+  const seen = [];
+  const planner = {
+    async run(input) {
+      seen.push(input);
+      if (seen.length === 1) {
+        return {
+          status: 'needs_clarification',
+          question: 'Which mall?',
+          options: [{ ref: 'p1', label: 'Avalon Mall', address: '48 Kenmount Rd' }],
+          state: { contents: [{ role: 'user', parts: [{ text: 'hi' }] }], places: [] },
+        };
+      }
+      return sampleAwaitingPlan;
+    },
+  };
+  await withServer(fakeMaps, async (base) => {
+    const token = await createToken(base);
+    const planRes = await post(base, '/api/plan', samplePlanRequest, { token });
+    const { planId, status } = await planRes.json();
+    assert.equal(status, 'needs_clarification');
+
+    const ansRes = await post(base, `/api/plan/${planId}/answer`, { ref: 'p1' }, { token });
+    assert.equal(ansRes.status, 200);
+    const ansBody = await ansRes.json();
+    assert.equal(ansBody.status, 'awaiting_confirmation');
+    assert.equal(seen[1].userText, 'User chose p1');
+    assert.deepEqual(seen[1].history, { contents: [{ role: 'user', parts: [{ text: 'hi' }] }], places: [] });
+  }, { planner });
 });
