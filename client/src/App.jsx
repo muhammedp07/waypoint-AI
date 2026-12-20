@@ -10,6 +10,7 @@ import {
   listTrips,
   saveTrip,
 } from './api.js';
+import { useNavigation } from './nav/useNavigation.js';
 
 const ST_JOHNS = { lat: 47.5615, lng: -52.7126 };
 const MAX_WAYPOINTS = 10;
@@ -197,9 +198,42 @@ export default function App() {
   const [selectedAltIndex, setSelectedAltIndex] = useState(null);
   const [confirmingPlan, setConfirmingPlan] = useState(false);
 
+  const [navSource, setNavSource] = useState('gps');
+  const [rerouteToast, setRerouteToast] = useState(null);
+
   const tripStopsCacheRef = useRef(new Map());
+  const lastToastAtRef = useRef(null);
+
+  const nav = useNavigation({
+    route,
+    waypoints: routeWaypoints ?? [],
+    source: navSource,
+    onRouteUpdate: setRoute,
+  });
+
+  useEffect(() => {
+    if (!nav.rerouteLog.length) return;
+    const latest = nav.rerouteLog[nav.rerouteLog.length - 1];
+    if (latest.at === lastToastAtRef.current) return;
+    lastToastAtRef.current = latest.at;
+    const reasonLabel = latest.reason === 'off_route' ? 'off route' : 'ETA refresh';
+    setRerouteToast(
+      `Rerouted: ETA ${latest.oldEtaMin} min -> ${latest.newEtaMin} min (${reasonLabel})`
+    );
+    const timer = setTimeout(() => setRerouteToast(null), 6000);
+    return () => clearTimeout(timer);
+  }, [nav.rerouteLog]);
+
+  function startNavigation(mode) {
+    setNavSource(mode);
+    setRerouteToast(null);
+    lastToastAtRef.current = null;
+    nav.start(mode);
+  }
 
   function clearRoute() {
+    nav.stop();
+    setRerouteToast(null);
     setRoute(null);
     setRouteWaypoints(null);
     setRouteIdempotencyKey(null);
@@ -328,6 +362,8 @@ export default function App() {
   }
 
   async function go() {
+    nav.stop();
+    setRerouteToast(null);
     const waypoints = [origin, ...stops, dest];
     setError('');
     setBusy(true);
@@ -523,6 +559,18 @@ export default function App() {
     unavailable: 'Location is not available on this device. Enter a start address below.',
     error: 'Could not get your location. Enter a start address below.',
   }[locStatus];
+
+  const hasNavigableRoute = Boolean(route?.geometry?.length && routeWaypoints?.length >= 2 && !activePlan);
+  const isNavigating = nav.status === 'navigating';
+  const nextWaypoint = routeWaypoints?.[nav.nextStopIndex];
+  const nextStopName =
+    nextWaypoint?.label ||
+    (routeWaypoints?.length ? waypointShortName(nav.nextStopIndex, routeWaypoints.length) : 'Destination');
+  const navErrorMsg = {
+    denied: 'Location permission denied for live navigation. You can simulate the drive instead.',
+    unavailable: 'GPS location is unavailable on this device. You can simulate the drive instead.',
+    error: 'Could not read GPS location. You can try again or simulate the drive instead.',
+  }[nav.status];
 
   return (
     <div className="app">
@@ -829,6 +877,122 @@ export default function App() {
             </p>
           </div>
         )}
+        {hasNavigableRoute && (
+          <section className="result-box" aria-label="Navigate">
+            <div className="row" style={{ justifyContent: 'space-between', marginBottom: '6px' }}>
+              <h2>Navigate</h2>
+              {(isNavigating || nav.status === 'arrived') && navSource === 'simulated' && (
+                <span
+                  style={{
+                    fontSize: '0.75rem',
+                    fontWeight: 600,
+                    padding: '2px 8px',
+                    borderRadius: '10px',
+                    background: '#dbeafe',
+                    color: '#1d4ed8',
+                  }}
+                >
+                  Simulated
+                </span>
+              )}
+            </div>
+
+            <div className="row" style={{ flexWrap: 'wrap', gap: '6px' }}>
+              <button
+                type="button"
+                className="primary"
+                disabled={isNavigating}
+                onClick={() => startNavigation('gps')}
+              >
+                Start (GPS)
+              </button>
+              <button
+                type="button"
+                disabled={isNavigating}
+                onClick={() => startNavigation('simulated')}
+              >
+                Simulate drive
+              </button>
+              {isNavigating && navSource === 'simulated' && (
+                <button type="button" onClick={() => nav.forceDetour()}>
+                  Force detour
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={!isNavigating && nav.status !== 'arrived'}
+                onClick={() => {
+                  nav.stop();
+                  setRerouteToast(null);
+                }}
+              >
+                Stop
+              </button>
+            </div>
+
+            {navErrorMsg && (
+              <div style={{ marginTop: '8px' }}>
+                <p className="error">{navErrorMsg}</p>
+              </div>
+            )}
+
+            {isNavigating && (
+              <div style={{ marginTop: '10px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                {navSource === 'simulated' && (
+                  <p className="muted" style={{ margin: 0 }}>Simulated drive, 10x speed</p>
+                )}
+
+                {nav.streak >= 1 && (
+                  <div
+                    role="alert"
+                    style={{
+                      background: '#fef3c7',
+                      border: '1px solid #f59e0b',
+                      color: '#92400e',
+                      padding: '8px',
+                      borderRadius: '6px',
+                      fontWeight: 600,
+                      fontSize: '0.88rem',
+                    }}
+                  >
+                    Off route - recalculating...
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: '10px' }}>
+                  <span style={{ fontSize: '1.6rem', fontWeight: 700, lineHeight: 1.1 }}>
+                    {nav.etaMin !== null ? `${nav.etaMin} min` : '— min'}
+                  </span>
+                  <span style={{ fontSize: '1.05rem', fontWeight: 500, color: '#374151' }}>
+                    {nav.remainingKm !== null ? `${nav.remainingKm.toFixed(1)} km` : '— km'}
+                  </span>
+                </div>
+                <p className="muted" style={{ margin: 0 }}>progress-based estimate</p>
+
+                <p style={{ margin: 0, fontWeight: 500, fontSize: '0.92rem' }}>
+                  Next: {nextStopName}
+                </p>
+
+                {!nav.position && navSource === 'gps' && (
+                  <p className="muted" style={{ margin: 0 }}>Waiting for GPS fix...</p>
+                )}
+
+                <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.78rem' }}>
+                  Set up your trip before driving. Don&apos;t use the screen while moving.
+                </p>
+              </div>
+            )}
+
+            {nav.status === 'arrived' && (
+              <div style={{ marginTop: '10px' }}>
+                <p className="saved-msg">Arrived at {nextStopName}.</p>
+                <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.78rem' }}>
+                  Set up your trip before driving. Don&apos;t use the screen while moving.
+                </p>
+              </div>
+            )}
+          </section>
+        )}
         {error && <p className="error">{error}</p>}
 
         <section className="history">
@@ -898,7 +1062,29 @@ export default function App() {
           )}
         </section>
       </aside>
-      <div className="map">
+      <div className="map" style={{ position: 'relative' }}>
+        {rerouteToast && (
+          <div
+            role="status"
+            style={{
+              position: 'absolute',
+              top: '16px',
+              left: '50%',
+              transform: 'translateX(-50%)',
+              zIndex: 1000,
+              background: '#111827',
+              color: '#fff',
+              padding: '10px 16px',
+              borderRadius: '8px',
+              boxShadow: '0 4px 12px rgba(0,0,0,0.25)',
+              fontSize: '0.9rem',
+              fontWeight: 500,
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {rerouteToast}
+          </div>
+        )}
         <APIProvider apiKey={import.meta.env.VITE_GOOGLE_MAPS_BROWSER_KEY}>
           <GoogleMap
             defaultCenter={ST_JOHNS}
@@ -923,6 +1109,32 @@ export default function App() {
             {dest && (
               <AdvancedMarker position={{ lat: dest.lat, lng: dest.lon }} title={`Destination: ${dest.label}`}>
                 <span className="marker-dot marker-dest" />
+              </AdvancedMarker>
+            )}
+            {nav.position && (isNavigating || nav.status === 'arrived') && (
+              <AdvancedMarker
+                position={{ lat: nav.position.lat, lng: nav.position.lon }}
+                title={navSource === 'simulated' ? 'Simulated vehicle' : 'Your vehicle'}
+                zIndex={1000}
+              >
+                <div
+                  style={{
+                    width: '28px',
+                    height: '28px',
+                    borderRadius: '50%',
+                    background: '#111827',
+                    color: '#fff',
+                    border: '2px solid #fff',
+                    boxShadow: '0 2px 6px rgba(0,0,0,0.45)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    fontSize: '15px',
+                  }}
+                  aria-label="Vehicle position"
+                >
+                  🚗
+                </div>
               </AdvancedMarker>
             )}
             <RoutePolyline origin={origin} stops={stops} dest={dest} route={route} />
