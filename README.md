@@ -36,6 +36,8 @@ cd client && npm install && npm run dev     # terminal 2, http://localhost:5173
 - Server-enforced clarification: generic destinations with multiple matches always ask the user, even if the model tries to guess.
 - Plans are saved only after explicit user confirmation.
 - Live navigation: GPS watch or labeled simulated drive, off-route detection (50 m, 3 consecutive fixes), automatic reroute (max 1 per 20 s), progress-based ETA with periodic provider refresh. Positions stay in the browser and are not stored.
+- Grounding rule: the model may not introduce place names the user never mentioned; the server asks instead.
+- Nearby stops can be swapped among verified alternatives; swaps are recomputed deterministically.
 
 ## REST API
 All endpoints except `/api/health`, `/api/health/db`, and `POST /api/session` require `Authorization: Bearer <token>`.

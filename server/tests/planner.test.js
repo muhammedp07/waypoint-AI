@@ -580,3 +580,141 @@ test('12. after answering with p2, propose_plan with p2 returns awaiting_confirm
   assert.equal(second.plan.stops[0].ref, 'p2');
   assert.equal(second.plan.stops[0].label, 'Village Shopping Centre');
 });
+
+test('13. ungrounded query "Avalon Mall St. John\'s" triggers maps.geocode("mall") and returns needs_clarification (ungrounded_name)', async () => {
+  const geocodeQueries = [];
+  let routeCalls = 0;
+
+  const maps = {
+    async geocode(query) {
+      geocodeQueries.push(query);
+      if (query === "Avalon Mall St. John's") {
+        return [{ id: 'm1', label: 'Avalon Mall', address: '48 Kenmount Rd', lat: 47.558, lon: -52.752 }];
+      }
+      if (query === 'mall') {
+        return [
+          { id: 'm1', label: 'Avalon Mall', address: '48 Kenmount Rd', lat: 47.558, lon: -52.752 },
+          { id: 'm2', label: 'Village Shopping Centre', address: '430 Topsail Rd', lat: 47.541, lon: -52.749 },
+        ];
+      }
+      return [];
+    },
+    async searchNearby() {
+      return [];
+    },
+    async route() {
+      routeCalls += 1;
+      return { distanceM: 5000, durationS: 600, legs: [{ distanceM: 5000, durationS: 600 }] };
+    },
+  };
+
+  const model = createFakeModel([
+    { name: 'geocode_place', args: { query: "Avalon Mall St. John's" } },
+    { name: 'propose_plan', args: { stops: [{ ref: 'p1', required: true }] } },
+  ]);
+
+  const tools = buildToolRegistry({ maps });
+  const planner = createPlanner({ model, tools, prompt, maxSteps: 8 });
+  const res = await planner.run({
+    userText: 'take me to the mall and stop for gas',
+    origin: ORIGIN,
+    clientNowIso: NOW_ISO,
+  });
+
+  assert.equal(res.status, 'needs_clarification');
+  assert.equal(res.enforcedBy, 'server');
+  assert.equal(res.reason, 'ungrounded_name');
+  assert.equal(res.question, 'Which mall did you mean?');
+  assert.equal(res.options.length, 2);
+  assert.deepEqual(geocodeQueries, ["Avalon Mall St. John's", 'mall']);
+  assert.equal(routeCalls, 0);
+});
+
+test('14. grounded query "Avalon Mall" for "take me to Avalon Mall" does not trigger clarification', async () => {
+  const maps = {
+    async geocode() {
+      return [{ id: 'm1', label: 'Avalon Mall', address: '48 Kenmount Rd', lat: 47.558, lon: -52.752 }];
+    },
+    async searchNearby() {
+      return [];
+    },
+    async route() {
+      return { distanceM: 4500, durationS: 540, legs: [{ distanceM: 4500, durationS: 540 }] };
+    },
+  };
+
+  const model = createFakeModel([
+    { name: 'geocode_place', args: { query: 'Avalon Mall' } },
+    { name: 'propose_plan', args: { stops: [{ ref: 'p1', required: true }] } },
+  ]);
+
+  const tools = buildToolRegistry({ maps });
+  const planner = createPlanner({ model, tools, prompt, maxSteps: 8 });
+  const res = await planner.run({
+    userText: 'take me to Avalon Mall',
+    origin: ORIGIN,
+    clientNowIso: NOW_ISO,
+  });
+
+  assert.equal(res.status, 'awaiting_confirmation');
+  assert.equal(res.plan.stops[0].ref, 'p1');
+});
+
+test('15. propose_plan attaches up to 3 alternatives from the same search_nearby_places call', async () => {
+  const maps = {
+    async geocode() {
+      return [{ id: 'm1', label: 'Avalon Mall', address: '48 Kenmount Rd', lat: 47.558, lon: -52.752 }];
+    },
+    async searchNearby() {
+      return [
+        { id: 'g1', label: 'Esso', address: '1 Main St', lat: 47.56, lon: -52.72, openNow: true },
+        { id: 'g2', label: 'Shell', address: '2 Main St', lat: 47.561, lon: -52.721, openNow: true },
+        { id: 'g3', label: 'Irving', address: '3 Main St', lat: 47.562, lon: -52.722, openNow: false },
+        { id: 'g4', label: 'Petro-Canada', address: '4 Main St', lat: 47.563, lon: -52.723, openNow: true },
+        { id: 'g5', label: 'Ultramar', address: '5 Main St', lat: 47.564, lon: -52.724, openNow: true },
+      ];
+    },
+    async route() {
+      return {
+        distanceM: 6000,
+        durationS: 720,
+        legs: [
+          { distanceM: 3000, durationS: 360 },
+          { distanceM: 3000, durationS: 360 },
+        ],
+      };
+    },
+  };
+
+  const model = createFakeModel([
+    { name: 'geocode_place', args: { query: 'Avalon Mall' } },
+    { name: 'search_nearby_places', args: { category: 'gas_station', nearRef: 'p1', radiusM: 2000 } },
+    {
+      name: 'propose_plan',
+      args: {
+        stops: [
+          { ref: 'p2', category: 'gas_station', required: true },
+          { ref: 'p1', required: true },
+        ],
+      },
+    },
+  ]);
+
+  const tools = buildToolRegistry({ maps });
+  const planner = createPlanner({ model, tools, prompt, maxSteps: 8 });
+  const res = await planner.run({
+    userText: 'take me to Avalon Mall and stop for gas',
+    origin: ORIGIN,
+    clientNowIso: NOW_ISO,
+  });
+
+  assert.equal(res.status, 'awaiting_confirmation');
+  assert.equal(res.plan.stops[0].ref, 'p2');
+  assert.equal(res.plan.stops[0].alternatives.length, 3);
+  assert.deepEqual(res.plan.stops[0].alternatives, [
+    { ref: 'p3', label: 'Shell', address: '2 Main St', openNow: true },
+    { ref: 'p4', label: 'Irving', address: '3 Main St', openNow: false },
+    { ref: 'p5', label: 'Petro-Canada', address: '4 Main St', openNow: true },
+  ]);
+  assert.equal(res.plan.stops[1].alternatives, undefined);
+});
