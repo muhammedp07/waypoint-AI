@@ -15,6 +15,7 @@ import { createGeminiAdapter } from './ai/gemini.js';
 import { buildToolRegistry } from './ai/tools.js';
 import * as plannerPromptV1 from './ai/prompts/planner.v1.js';
 import { createPlanner } from './ai/planner.js';
+import { deadlineFromLocal, evaluatePlan } from './planning/feasibility.js';
 
 const latLon = z.object({
   lat: z.number().min(-90).max(90),
@@ -67,6 +68,10 @@ const planConfirmBody = z
     alternativeIndex: z.number().int().nonnegative().optional(),
   })
   .optional();
+const planSwapBody = z.object({
+  stopIndex: z.number().int().nonnegative(),
+  ref: z.string().trim().min(1).max(50),
+});
 
 const PENDING_PLAN_TTL_MS = 15 * 60 * 1000;
 
@@ -246,6 +251,105 @@ export function createApp({
       plan: result.plan ?? null,
     });
     return res.status(200).json(formatPlanResponse(planId, result));
+  }));
+
+  app.post('/api/plan/:planId/swap', requireSession, ah(async (req, res) => {
+    const planId = planIdParam.parse(req.params.planId);
+    const body = planSwapBody.parse(req.body);
+    const pending = pendingStore.get(planId);
+    if (!pending || pending.userId !== req.userId) {
+      return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Plan not found.' } });
+    }
+    if (pending.status !== 'awaiting_confirmation' || !pending.plan) {
+      return res.status(409).json({
+        error: { code: 'INVALID_STATE', message: 'Plan is not awaiting confirmation.' },
+      });
+    }
+
+    const stops = pending.plan.stops ?? [];
+    const targetStop = stops[body.stopIndex];
+    if (!targetStop) {
+      return res.status(400).json({
+        error: { code: 'VALIDATION', message: 'Invalid stopIndex.' },
+      });
+    }
+
+    const alts = Array.isArray(targetStop.alternatives) ? targetStop.alternatives : [];
+    const chosenAlt = alts.find((a) => a.ref === body.ref);
+    if (!chosenAlt) {
+      return res.status(400).json({
+        error: { code: 'VALIDATION', message: 'Ref is not one of this stop\'s alternatives.' },
+      });
+    }
+
+    const placeByRef = new Map((pending.state?.places ?? []).map((p) => [p.ref, p]));
+    const newPlace = placeByRef.get(body.ref);
+    if (!newPlace) {
+      return res.status(400).json({
+        error: { code: 'VALIDATION', message: 'Alternative place details not found.' },
+      });
+    }
+
+    const oldAlt = {
+      ref: targetStop.ref,
+      label: targetStop.label,
+      address: targetStop.address ?? null,
+      openNow: targetStop.openNow ?? null,
+    };
+    const updatedAlts = [oldAlt, ...alts.filter((a) => a.ref !== body.ref)].slice(0, 3);
+    const updatedStop = {
+      ...targetStop,
+      ref: newPlace.ref,
+      label: newPlace.label ?? chosenAlt.label,
+      address: newPlace.address ?? chosenAlt.address ?? null,
+      lat: newPlace.lat,
+      lon: newPlace.lon,
+      providerPlaceId: newPlace.providerPlaceId ?? null,
+      openNow: chosenAlt.openNow ?? null,
+      alternatives: updatedAlts,
+    };
+    const updatedStops = stops.map((s, idx) => (idx === body.stopIndex ? updatedStop : s));
+
+    const waypoints = pending.origin
+      ? [
+          { lat: pending.origin.lat, lon: pending.origin.lon },
+          ...updatedStops.map((s) => ({ lat: s.lat, lon: s.lon })),
+        ]
+      : updatedStops.map((s) => ({ lat: s.lat, lon: s.lon }));
+    const route = await mapsProvider.route(waypoints);
+
+    const now = pending.clientNowIso ? new Date(pending.clientNowIso) : new Date();
+    let deadline = null;
+    if (pending.plan.deadlineLocalTime && pending.clientNowIso) {
+      try {
+        deadline = deadlineFromLocal(pending.plan.deadlineLocalTime, pending.clientNowIso);
+      } catch {
+        deadline = null;
+      }
+    } else if (
+      pending.plan.feasibility?.arrivalAt &&
+      Number.isFinite(pending.plan.feasibility?.slackMin)
+    ) {
+      deadline = new Date(
+        new Date(pending.plan.feasibility.arrivalAt).getTime() +
+          pending.plan.feasibility.slackMin * 60_000
+      );
+    }
+
+    const feasibility = evaluatePlan({ route, stops: updatedStops, now, deadline });
+    const updatedPlan = {
+      ...pending.plan,
+      stops: updatedStops,
+      route,
+      feasibility,
+    };
+
+    pendingStore.set(planId, {
+      ...pending,
+      plan: updatedPlan,
+    });
+
+    return res.status(200).json({ status: 'awaiting_confirmation', plan: updatedPlan });
   }));
 
   app.post('/api/plan/:planId/confirm', requireSession, ah(async (req, res) => {

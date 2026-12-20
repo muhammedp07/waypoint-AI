@@ -1,7 +1,12 @@
 import { ProviderError } from '../errors.js';
 import { getStopDurationMin } from './tools.js';
 import { alternatives, deadlineFromLocal, evaluatePlan } from '../planning/feasibility.js';
-import { needsClarification, normalizeQuery } from '../planning/ambiguity.js';
+import {
+  addsUngroundedName,
+  extractGenericTerm,
+  needsClarification,
+  normalizeQuery,
+} from '../planning/ambiguity.js';
 
 const RETRY_DELAY_MS = 300;
 const USER_CHOSE_RE = /^User chose (\S+)$/i;
@@ -10,7 +15,14 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function createContext(origin, initialPlaces = [], initialGeocodeCalls = [], initialUserChosenRefs = []) {
+function createContext(
+  origin,
+  initialPlaces = [],
+  initialGeocodeCalls = [],
+  initialUserChosenRefs = [],
+  initialNearbyCalls = [],
+  initialOriginalUserText = null
+) {
   const places = new Map();
   let nextRefNum = 1;
 
@@ -39,6 +51,11 @@ function createContext(origin, initialPlaces = [], initialGeocodeCalls = [], ini
     query: c.query,
     refs: Array.isArray(c.refs) ? c.refs.slice() : [],
   }));
+  const nearbyCalls = initialNearbyCalls.map((c) => ({
+    category: c.category,
+    nearRef: c.nearRef,
+    items: Array.isArray(c.items) ? c.items.map((item) => ({ ...item })) : [],
+  }));
   const userChosenRefs = new Set(initialUserChosenRefs);
 
   function addPlace(place) {
@@ -57,7 +74,15 @@ function createContext(origin, initialPlaces = [], initialGeocodeCalls = [], ini
     return ref;
   }
 
-  return { origin: originEntry, places, geocodeCalls, userChosenRefs, addPlace };
+  return {
+    origin: originEntry,
+    places,
+    geocodeCalls,
+    nearbyCalls,
+    userChosenRefs,
+    originalUserText: initialOriginalUserText,
+    addPlace,
+  };
 }
 
 function buildState(contents, ctx) {
@@ -65,17 +90,47 @@ function buildState(contents, ctx) {
     contents: contents.slice(),
     places: Array.from(ctx.places.values()),
     geocodeCalls: ctx.geocodeCalls.map((c) => ({ query: c.query, refs: c.refs.slice() })),
+    nearbyCalls: ctx.nearbyCalls.map((c) => ({
+      category: c.category,
+      nearRef: c.nearRef,
+      items: c.items.map((item) => ({ ...item })),
+    })),
     userChosenRefs: Array.from(ctx.userChosenRefs),
+    originalUserText: ctx.originalUserText,
   };
 }
 
-function findAmbiguousGeocodeCall(stops, ctx) {
+async function checkStopGrounding(stops, ctx, userText, geocodeTool) {
   for (const stop of stops) {
     if (ctx.userChosenRefs.has(stop.ref)) continue;
-    for (const call of ctx.geocodeCalls) {
-      if (call.refs.includes(stop.ref) && needsClarification({ query: call.query, results: call.refs })) {
-        return call;
+    const call = ctx.geocodeCalls.find((c) => c.refs.includes(stop.ref));
+    if (!call) continue;
+
+    const generic = needsClarification({ query: call.query, results: call.refs });
+    const ungrounded = addsUngroundedName({
+      query: call.query,
+      userText,
+      originLabel: ctx.origin.label,
+    });
+    if (!generic && !ungrounded) continue;
+
+    const reason = ungrounded ? 'ungrounded_name' : 'generic_query';
+    const term = extractGenericTerm(userText) ?? call.query;
+    let optionRefs = call.refs.slice();
+
+    if (optionRefs.length < 2 && geocodeTool) {
+      try {
+        const res = await runWithRetry(() => geocodeTool.run({ query: term }, ctx));
+        if (Array.isArray(res?.places)) {
+          optionRefs = res.places.map((p) => p.ref);
+        }
+      } catch (err) {
+        console.error('[planner]', err?.name, err?.code, err?.message, err?.stack?.split('\n')[1]);
       }
+    }
+
+    if (optionRefs.length >= 2) {
+      return { term, optionRefs, reason };
     }
   }
   return null;
@@ -120,12 +175,30 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
       history && !Array.isArray(history) && Array.isArray(history.userChosenRefs)
         ? history.userChosenRefs
         : [];
-    const ctx = createContext(origin, initialPlaces, initialGeocodeCalls, initialUserChosenRefs);
+    const initialNearbyCalls =
+      history && !Array.isArray(history) && Array.isArray(history.nearbyCalls)
+        ? history.nearbyCalls
+        : [];
+    const initialOriginalUserText =
+      history && !Array.isArray(history) && typeof history.originalUserText === 'string'
+        ? history.originalUserText
+        : null;
+    const ctx = createContext(
+      origin,
+      initialPlaces,
+      initialGeocodeCalls,
+      initialUserChosenRefs,
+      initialNearbyCalls,
+      initialOriginalUserText
+    );
 
     const choseMatch = typeof userText === 'string' ? USER_CHOSE_RE.exec(userText.trim()) : null;
     if (choseMatch) {
       ctx.userChosenRefs.add(choseMatch[1]);
+    } else if (!ctx.originalUserText && typeof userText === 'string') {
+      ctx.originalUserText = userText;
     }
+    const effectiveUserText = choseMatch && ctx.originalUserText ? ctx.originalUserText : userText;
 
     const priorContents = Array.isArray(history)
       ? history.slice()
@@ -233,10 +306,15 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
             continue;
           }
 
-          const ambiguousCall = findAmbiguousGeocodeCall(rawStops, ctx);
-          if (ambiguousCall) {
-            const normalizedQuery = normalizeQuery(ambiguousCall.query);
-            const options = ambiguousCall.refs
+          const groundingIssue = await checkStopGrounding(
+            rawStops,
+            ctx,
+            effectiveUserText,
+            tools.get('geocode_place')
+          );
+          if (groundingIssue) {
+            const normalizedTerm = normalizeQuery(groundingIssue.term);
+            const options = groundingIssue.optionRefs
               .slice(0, 4)
               .map((ref) => ctx.places.get(ref))
               .filter(Boolean)
@@ -245,10 +323,11 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
             emitLog({ startMs, success: true, toolCalls, errorCode: 'CLARIFICATION_ENFORCED' });
             return {
               status: 'needs_clarification',
-              question: `Which ${normalizedQuery} did you mean?`,
+              question: `Which ${normalizedTerm} did you mean?`,
               options,
               state: buildState(contents, ctx),
               enforcedBy: 'server',
+              reason: groundingIssue.reason,
             };
           }
 
@@ -256,15 +335,30 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
           const resolvedStops = rawStops.map((s, idx) => {
             const place = ctx.places.get(s.ref);
             const category = s.category ?? place.category ?? null;
+            const nearbyCall = ctx.nearbyCalls.find((c) => c.items.some((item) => item.ref === s.ref));
+            const matchedNearby = nearbyCall?.items.find((item) => item.ref === s.ref);
+            const stopAlternatives = nearbyCall
+              ? nearbyCall.items
+                  .filter((item) => item.ref !== s.ref)
+                  .slice(0, 3)
+                  .map(({ ref, label, address, openNow }) => ({
+                    ref,
+                    label,
+                    address: address ?? null,
+                    openNow: openNow ?? null,
+                  }))
+              : undefined;
             return {
               ref: place.ref,
               label: place.label,
               address: place.address,
               lat: place.lat,
               lon: place.lon,
+              providerPlaceId: place.providerPlaceId ?? null,
               category,
               required: s.required,
               durationMin: idx === lastIdx ? 0 : getStopDurationMin(category),
+              ...(nearbyCall ? { openNow: matchedNearby?.openNow ?? null, alternatives: stopAlternatives } : {}),
             };
           });
 
@@ -323,6 +417,7 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
             route,
             feasibility,
             alternatives: altOptions,
+            ...(deadlineLocalTime ? { deadlineLocalTime } : {}),
             ...(notes !== undefined ? { notes } : {}),
           };
 
@@ -343,6 +438,18 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
             toolCalls.push({ name, ok: false, errorCode: result.error });
           } else {
             toolCalls.push({ name, ok: true, errorCode: null });
+            if (name === 'search_nearby_places' && Array.isArray(result)) {
+              ctx.nearbyCalls.push({
+                category: parsed.data.category,
+                nearRef: parsed.data.nearRef,
+                items: result.map((p) => ({
+                  ref: p.ref,
+                  label: p.label,
+                  address: p.address ?? null,
+                  openNow: p.openNow ?? null,
+                })),
+              });
+            }
           }
           functionResponses.push({
             functionResponse: {

@@ -27,8 +27,40 @@ export const GENERIC_TERMS = [
   'downtown',
 ];
 
+export const LOCATION_WORDS = [
+  'st',
+  'saint',
+  "john's",
+  'johns',
+  'nl',
+  'newfoundland',
+  'labrador',
+  'canada',
+  'near',
+  'in',
+  'at',
+  'the',
+  'a',
+  'an',
+  'to',
+  'of',
+  'me',
+  'take',
+  'and',
+  'stop',
+  'for',
+  'on',
+  'way',
+];
+
+const LOCATION_WORD_SET = new Set(LOCATION_WORDS);
 const GENERIC_TERM_SET = new Set(GENERIC_TERMS);
+const GENERIC_TERMS_BY_LENGTH = GENERIC_TERMS.slice().sort((a, b) => b.length - a.length);
 const LEADING_MODIFIER_RE = /^(?:the|a|an|nearest|closest|my)\s+/;
+
+function escapeRegExp(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 export function normalizeQuery(query) {
   if (typeof query !== 'string') return '';
@@ -45,4 +77,30 @@ export function isGenericQuery(query) {
 
 export function needsClarification({ query, results }) {
   return isGenericQuery(query) && Array.isArray(results) && results.length >= 2;
+}
+
+export function tokens(s) {
+  if (typeof s !== 'string') return [];
+  return s
+    .toLowerCase()
+    .split(/[^a-z']+/)
+    .map((t) => t.replace(/^'+|'+$/g, ''))
+    .filter((t) => t.length >= 2 && !LOCATION_WORD_SET.has(t));
+}
+
+export function addsUngroundedName({ query, userText, originLabel }) {
+  const queryTokens = tokens(query);
+  if (queryTokens.length === 0) return false;
+  const grounded = new Set([...tokens(userText), ...tokens(originLabel)]);
+  return queryTokens.some((t) => !grounded.has(t));
+}
+
+export function extractGenericTerm(userText) {
+  if (typeof userText !== 'string' || !userText.trim()) return null;
+  const lower = userText.toLowerCase();
+  for (const term of GENERIC_TERMS_BY_LENGTH) {
+    const re = new RegExp(`\\b${escapeRegExp(term)}\\b`);
+    if (re.test(lower)) return term;
+  }
+  return null;
 }

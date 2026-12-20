@@ -407,3 +407,168 @@ test('POST /api/plan/:planId/answer resumes planner with User chose <ref>', asyn
     assert.deepEqual(seen[1].history, { contents: [{ role: 'user', parts: [{ text: 'hi' }] }], places: [] });
   }, { planner });
 });
+
+test('POST /api/plan/:planId/swap rejects ref not in alternatives with 400', async () => {
+  const planner = {
+    async run() {
+      return {
+        status: 'awaiting_confirmation',
+        plan: {
+          stops: [
+            {
+              ref: 'p2',
+              label: 'Esso',
+              address: '1 Main St',
+              lat: 47.56,
+              lon: -52.72,
+              category: 'gas_station',
+              required: true,
+              durationMin: 7,
+              openNow: true,
+              alternatives: [
+                { ref: 'p3', label: 'Shell', address: '2 Main St', openNow: true },
+              ],
+            },
+            {
+              ref: 'p1',
+              label: 'Avalon Mall',
+              address: '48 Kenmount Rd',
+              lat: 47.558,
+              lon: -52.752,
+              required: true,
+              durationMin: 0,
+            },
+          ],
+          route: { distanceM: 5000, durationS: 600, legs: [] },
+          feasibility: { arrivalAt: '2026-12-19T19:47:00.000Z', totalMin: 17, driveMin: 10, stopMin: 7, feasible: true, slackMin: 13, reasons: [] },
+          alternatives: [],
+        },
+        state: {
+          contents: [],
+          places: [
+            { ref: 'p1', label: 'Avalon Mall', address: '48 Kenmount Rd', lat: 47.558, lon: -52.752 },
+            { ref: 'p2', label: 'Esso', address: '1 Main St', lat: 47.56, lon: -52.72 },
+            { ref: 'p3', label: 'Shell', address: '2 Main St', lat: 47.561, lon: -52.721 },
+          ],
+        },
+      };
+    },
+  };
+
+  await withServer(fakeMaps, async (base) => {
+    const token = await createToken(base);
+    const planRes = await post(base, '/api/plan', samplePlanRequest, { token });
+    const { planId } = await planRes.json();
+
+    const swapRes = await post(
+      base,
+      `/api/plan/${planId}/swap`,
+      { stopIndex: 0, ref: 'p99' },
+      { token }
+    );
+    assert.equal(swapRes.status, 400);
+    assert.equal((await swapRes.json()).error.code, 'VALIDATION');
+  }, { planner });
+});
+
+test('POST /api/plan/:planId/swap replaces stop and recomputes route without calling model', async () => {
+  let plannerCalls = 0;
+  let routeCalls = 0;
+  const swapMaps = {
+    ...fakeMaps,
+    async route(waypoints) {
+      routeCalls += 1;
+      assert.equal(waypoints.length, 3);
+      assert.equal(waypoints[1].lat, 47.561);
+      return {
+        distanceM: 7200,
+        durationS: 840,
+        geometry: [
+          [47.5615, -52.7126],
+          [47.561, -52.721],
+          [47.558, -52.752],
+        ],
+        legs: [
+          { distanceM: 3200, durationS: 360 },
+          { distanceM: 4000, durationS: 480 },
+        ],
+        provider: 'fake',
+        trafficAware: true,
+      };
+    },
+  };
+
+  const planner = {
+    async run() {
+      plannerCalls += 1;
+      return {
+        status: 'awaiting_confirmation',
+        plan: {
+          stops: [
+            {
+              ref: 'p2',
+              label: 'Esso',
+              address: '1 Main St',
+              lat: 47.56,
+              lon: -52.72,
+              category: 'gas_station',
+              required: true,
+              durationMin: 7,
+              openNow: true,
+              alternatives: [
+                { ref: 'p3', label: 'Shell', address: '2 Main St', openNow: false },
+              ],
+            },
+            {
+              ref: 'p1',
+              label: 'Avalon Mall',
+              address: '48 Kenmount Rd',
+              lat: 47.558,
+              lon: -52.752,
+              required: true,
+              durationMin: 0,
+            },
+          ],
+          route: { distanceM: 5000, durationS: 600, legs: [] },
+          feasibility: { arrivalAt: '2026-12-19T19:47:00.000Z', totalMin: 17, driveMin: 10, stopMin: 7, feasible: true, slackMin: 13, reasons: [] },
+          alternatives: [],
+          deadlineLocalTime: '16:30',
+        },
+        state: {
+          contents: [],
+          places: [
+            { ref: 'p1', label: 'Avalon Mall', address: '48 Kenmount Rd', lat: 47.558, lon: -52.752 },
+            { ref: 'p2', label: 'Esso', address: '1 Main St', lat: 47.56, lon: -52.72 },
+            { ref: 'p3', label: 'Shell', address: '2 Main St', lat: 47.561, lon: -52.721 },
+          ],
+        },
+      };
+    },
+  };
+
+  await withServer(swapMaps, async (base) => {
+    const token = await createToken(base);
+    const planRes = await post(base, '/api/plan', samplePlanRequest, { token });
+    const { planId } = await planRes.json();
+    assert.equal(plannerCalls, 1);
+    assert.equal(routeCalls, 0);
+
+    const swapRes = await post(
+      base,
+      `/api/plan/${planId}/swap`,
+      { stopIndex: 0, ref: 'p3' },
+      { token }
+    );
+    assert.equal(swapRes.status, 200);
+    const body = await swapRes.json();
+    assert.equal(body.status, 'awaiting_confirmation');
+    assert.equal(body.plan.stops[0].ref, 'p3');
+    assert.equal(body.plan.stops[0].label, 'Shell');
+    assert.equal(body.plan.stops[0].alternatives[0].ref, 'p2');
+    assert.equal(body.plan.route.distanceM, 7200);
+    assert.equal(body.plan.feasibility.driveMin, 14);
+    assert.equal(body.plan.feasibility.totalMin, 21);
+    assert.equal(routeCalls, 1);
+    assert.equal(plannerCalls, 1); // model not called on swap
+  }, { planner });
+});

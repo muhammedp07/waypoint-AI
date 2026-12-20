@@ -10,6 +10,8 @@ import {
   listTrips,
   saveTrip,
 } from './api.js';
+import { useNavigation } from './nav/useNavigation.js';
+import { planToWaypoints } from './nav/plan.js';
 
 const ST_JOHNS = { lat: 47.5615, lng: -52.7126 };
 const MAX_WAYPOINTS = 10;
@@ -21,6 +23,24 @@ function formatKm(distanceM) {
 
 function formatMin(durationS) {
   return Number.isFinite(durationS) ? `${Math.round(durationS / 60)} min` : '— min';
+}
+
+function formatRouteKm(obj) {
+  const distM = Number.isFinite(obj?.distanceM)
+    ? obj.distanceM
+    : Number.isFinite(obj?.distanceKm)
+      ? obj.distanceKm * 1000
+      : NaN;
+  return formatKm(distM);
+}
+
+function formatRouteMin(obj) {
+  const durS = Number.isFinite(obj?.durationS)
+    ? obj.durationS
+    : Number.isFinite(obj?.durationMin)
+      ? obj.durationMin * 60
+      : NaN;
+  return formatMin(durS);
 }
 
 function formatDate(value) {
@@ -126,7 +146,7 @@ function waypointShortName(index, total) {
   return `Stop ${index}`;
 }
 
-function RoutePolyline({ origin, stops, dest, route }) {
+function RoutePolyline({ origin, stops, dest, route, routeWaypoints }) {
   const map = useMap();
 
   useEffect(() => {
@@ -145,7 +165,10 @@ function RoutePolyline({ origin, stops, dest, route }) {
       path.forEach((pt) => bounds.extend(pt));
       map.fitBounds(bounds, 30);
     } else {
-      const points = [origin, ...stops, dest].filter(Boolean);
+      const points =
+        routeWaypoints?.length >= 2
+          ? routeWaypoints
+          : [origin, ...stops, dest].filter(Boolean);
       if (points.length > 1) {
         const bounds = new google.maps.LatLngBounds();
         points.forEach((pt) => bounds.extend({ lat: pt.lat, lng: pt.lon }));
@@ -160,7 +183,7 @@ function RoutePolyline({ origin, stops, dest, route }) {
     return () => {
       line?.setMap(null);
     };
-  }, [map, origin, stops, dest, route]);
+  }, [map, origin, stops, dest, route, routeWaypoints]);
 
   return null;
 }
@@ -196,10 +219,44 @@ export default function App() {
   const [aiState, setAiState] = useState(null);
   const [selectedAltIndex, setSelectedAltIndex] = useState(null);
   const [confirmingPlan, setConfirmingPlan] = useState(false);
+  const [swappingStopIndex, setSwappingStopIndex] = useState(null);
+
+  const [navSource, setNavSource] = useState('gps');
+  const [rerouteToast, setRerouteToast] = useState(null);
 
   const tripStopsCacheRef = useRef(new Map());
+  const lastToastAtRef = useRef(null);
+
+  const nav = useNavigation({
+    route,
+    waypoints: routeWaypoints ?? [],
+    source: navSource,
+    onRouteUpdate: setRoute,
+  });
+
+  useEffect(() => {
+    if (!nav.rerouteLog.length) return;
+    const latest = nav.rerouteLog[nav.rerouteLog.length - 1];
+    if (latest.at === lastToastAtRef.current) return;
+    lastToastAtRef.current = latest.at;
+    const reasonLabel = latest.reason === 'off_route' ? 'off route' : 'ETA refresh';
+    setRerouteToast(
+      `Rerouted: ETA ${latest.oldEtaMin} min -> ${latest.newEtaMin} min (${reasonLabel})`
+    );
+    const timer = setTimeout(() => setRerouteToast(null), 6000);
+    return () => clearTimeout(timer);
+  }, [nav.rerouteLog]);
+
+  function startNavigation(mode) {
+    setNavSource(mode);
+    setRerouteToast(null);
+    lastToastAtRef.current = null;
+    nav.start(mode);
+  }
 
   function clearRoute() {
+    nav.stop();
+    setRerouteToast(null);
     setRoute(null);
     setRouteWaypoints(null);
     setRouteIdempotencyKey(null);
@@ -328,6 +385,8 @@ export default function App() {
   }
 
   async function go() {
+    nav.stop();
+    setRerouteToast(null);
     const waypoints = [origin, ...stops, dest];
     setError('');
     setBusy(true);
@@ -405,7 +464,7 @@ export default function App() {
 
   async function drawPlanRoute(planStops, planRoute) {
     if (!origin || !Array.isArray(planStops) || planStops.length === 0) return;
-    const waypoints = [origin, ...planStops];
+    const waypoints = planToWaypoints({ stops: planStops }, origin);
     if (planRoute?.geometry?.length) {
       setRoute(planRoute);
       setRouteWaypoints(waypoints);
@@ -475,10 +534,28 @@ export default function App() {
     await drawPlanRoute(alt.stops, alt.route);
   }
 
+  async function handleSwapStop(stopIndex, ref) {
+    if (!aiState?.planId || !ref || swappingStopIndex !== null) return;
+    setAiError('');
+    setSwappingStopIndex(stopIndex);
+    try {
+      const data = await postPlanApi(`/plan/${aiState.planId}/swap`, { stopIndex, ref });
+      setAiState((prev) => (prev ? { ...prev, status: data.status, plan: data.plan } : prev));
+      setSelectedAltIndex(null);
+      await drawPlanRoute(data.plan.stops, data.plan.route);
+    } catch (e) {
+      setAiError(e.message);
+    } finally {
+      setSwappingStopIndex(null);
+    }
+  }
+
   async function handleConfirmPlan() {
-    if (!aiState?.planId || aiState.status !== 'awaiting_confirmation' || confirmingPlan) return;
+    if (!aiState?.planId || aiState.status !== 'awaiting_confirmation' || confirmingPlan || !activePlan) return;
     setAiError('');
     setConfirmingPlan(true);
+    const confirmedPlan = activePlan;
+    const confirmedWaypoints = origin ? planToWaypoints(confirmedPlan, origin) : null;
     try {
       const body = selectedAltIndex !== null ? { alternativeIndex: selectedAltIndex } : {};
       const data = await postPlanApi(`/plan/${aiState.planId}/confirm`, body, {
@@ -493,6 +570,23 @@ export default function App() {
         const exists = prev.some((t) => t.id === saved.id);
         return exists ? prev.map((t) => (t.id === saved.id ? entry : t)) : [entry, ...prev];
       });
+
+      nav.stop();
+      setRerouteToast(null);
+      if (confirmedWaypoints) {
+        setRouteWaypoints(confirmedWaypoints);
+        if (confirmedPlan.route?.geometry?.length) {
+          setRoute(confirmedPlan.route);
+        } else if (!route?.geometry?.length || routeWaypoints?.length !== confirmedWaypoints.length) {
+          try {
+            const fetched = await getRoute(confirmedWaypoints);
+            setRoute(fetched);
+          } catch {
+            if (confirmedPlan.route) setRoute(confirmedPlan.route);
+          }
+        }
+      }
+
       setSaveStatus('saved');
       setAiState(null);
       setSelectedAltIndex(null);
@@ -523,6 +617,19 @@ export default function App() {
     unavailable: 'Location is not available on this device. Enter a start address below.',
     error: 'Could not get your location. Enter a start address below.',
   }[locStatus];
+
+  const hasNavigableRoute = Boolean(route?.geometry?.length && routeWaypoints?.length >= 2 && !activePlan);
+  const mapWaypoints = routeWaypoints?.length >= 2 ? routeWaypoints : null;
+  const isNavigating = nav.status === 'navigating';
+  const nextWaypoint = routeWaypoints?.[nav.nextStopIndex];
+  const nextStopName =
+    nextWaypoint?.label ||
+    (routeWaypoints?.length ? waypointShortName(nav.nextStopIndex, routeWaypoints.length) : 'Destination');
+  const navErrorMsg = {
+    denied: 'Location permission denied for live navigation. You can simulate the drive instead.',
+    unavailable: 'GPS location is unavailable on this device. You can simulate the drive instead.',
+    error: 'Could not read GPS location. You can try again or simulate the drive instead.',
+  }[nav.status];
 
   return (
     <div className="app">
@@ -610,6 +717,29 @@ export default function App() {
                       </span>
                       {stop.durationMin > 0 ? `${stop.durationMin} min` : 'Destination'}
                     </div>
+                    {selectedAltIndex === null && Array.isArray(stop.alternatives) && stop.alternatives.length > 0 && (
+                      <div style={{ marginTop: '4px' }}>
+                        <select
+                          aria-label={`Change stop ${idx + 1}: ${stop.label}`}
+                          value=""
+                          disabled={aiBusy || confirmingPlan || swappingStopIndex !== null}
+                          onChange={(e) => {
+                            if (e.target.value) handleSwapStop(idx, e.target.value);
+                          }}
+                          style={{ width: '100%', padding: '4px 6px', fontSize: '0.82rem' }}
+                        >
+                          <option value="">
+                            {swappingStopIndex === idx ? 'Updating...' : 'Change'}
+                          </option>
+                          {stop.alternatives.map((alt) => (
+                            <option key={alt.ref} value={alt.ref}>
+                              {alt.label}
+                              {alt.openNow === true ? ' (open)' : alt.openNow === false ? ' (closed)' : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -807,7 +937,7 @@ export default function App() {
         {route && (
           <div className="result-box">
             <p className="result">
-              {formatKm(route.distanceM)} · {formatMin(route.durationS)}
+              {formatRouteKm(route)} · {formatRouteMin(route)}
             </p>
             {route.legs?.length > 0 && (
               <ul className="legs">
@@ -818,7 +948,7 @@ export default function App() {
                   return (
                     <li key={i}>
                       <span>{fromName} → {toName}</span>
-                      <span>{formatKm(leg.distanceM)} · {formatMin(leg.durationS)}</span>
+                      <span>{formatRouteKm(leg)} · {formatRouteMin(leg)}</span>
                     </li>
                   );
                 })}
@@ -828,6 +958,122 @@ export default function App() {
               {route.trafficAware ? 'Traffic-aware estimate (Google Routes)' : 'Free-flow estimate. No live traffic data.'}
             </p>
           </div>
+        )}
+        {hasNavigableRoute && (
+          <section className="result-box" aria-label="Navigate">
+            <div className="row" style={{ justifyContent: 'space-between', marginBottom: '6px' }}>
+              <h2>Navigate</h2>
+              {(isNavigating || nav.status === 'arrived') && navSource === 'simulated' && (
+                <span
+                  style={{
+                    fontSize: '0.75rem',
+                    fontWeight: 600,
+                    padding: '2px 8px',
+                    borderRadius: '10px',
+                    background: '#dbeafe',
+                    color: '#1d4ed8',
+                  }}
+                >
+                  Simulated
+                </span>
+              )}
+            </div>
+
+            <div className="row" style={{ flexWrap: 'wrap', gap: '6px' }}>
+              <button
+                type="button"
+                className="primary"
+                disabled={isNavigating}
+                onClick={() => startNavigation('gps')}
+              >
+                Start (GPS)
+              </button>
+              <button
+                type="button"
+                disabled={isNavigating}
+                onClick={() => startNavigation('simulated')}
+              >
+                Simulate drive
+              </button>
+              {isNavigating && navSource === 'simulated' && (
+                <button type="button" onClick={() => nav.forceDetour()}>
+                  Force detour
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={!isNavigating && nav.status !== 'arrived'}
+                onClick={() => {
+                  nav.stop();
+                  setRerouteToast(null);
+                }}
+              >
+                Stop
+              </button>
+            </div>
+
+            {navErrorMsg && (
+              <div style={{ marginTop: '8px' }}>
+                <p className="error">{navErrorMsg}</p>
+              </div>
+            )}
+
+            {isNavigating && (
+              <div style={{ marginTop: '10px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                {navSource === 'simulated' && (
+                  <p className="muted" style={{ margin: 0 }}>Simulated drive, 10x speed</p>
+                )}
+
+                {nav.streak >= 1 && (
+                  <div
+                    role="alert"
+                    style={{
+                      background: '#fef3c7',
+                      border: '1px solid #f59e0b',
+                      color: '#92400e',
+                      padding: '8px',
+                      borderRadius: '6px',
+                      fontWeight: 600,
+                      fontSize: '0.88rem',
+                    }}
+                  >
+                    Off route - recalculating...
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: '10px' }}>
+                  <span style={{ fontSize: '1.6rem', fontWeight: 700, lineHeight: 1.1 }}>
+                    {nav.etaMin !== null ? `${nav.etaMin} min` : '— min'}
+                  </span>
+                  <span style={{ fontSize: '1.05rem', fontWeight: 500, color: '#374151' }}>
+                    {nav.remainingKm !== null ? `${nav.remainingKm.toFixed(1)} km` : '— km'}
+                  </span>
+                </div>
+                <p className="muted" style={{ margin: 0 }}>progress-based estimate</p>
+
+                <p style={{ margin: 0, fontWeight: 500, fontSize: '0.92rem' }}>
+                  Next: {nextStopName}
+                </p>
+
+                {!nav.position && navSource === 'gps' && (
+                  <p className="muted" style={{ margin: 0 }}>Waiting for GPS fix...</p>
+                )}
+
+                <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.78rem' }}>
+                  Set up your trip before driving. Don&apos;t use the screen while moving.
+                </p>
+              </div>
+            )}
+
+            {nav.status === 'arrived' && (
+              <div style={{ marginTop: '10px' }}>
+                <p className="saved-msg">Arrived at {nextStopName}.</p>
+                <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.78rem' }}>
+                  Set up your trip before driving. Don&apos;t use the screen while moving.
+                </p>
+              </div>
+            )}
+          </section>
         )}
         {error && <p className="error">{error}</p>}
 
@@ -898,7 +1144,29 @@ export default function App() {
           )}
         </section>
       </aside>
-      <div className="map">
+      <div className="map" style={{ position: 'relative' }}>
+        {rerouteToast && (
+          <div
+            role="status"
+            style={{
+              position: 'absolute',
+              top: '16px',
+              left: '50%',
+              transform: 'translateX(-50%)',
+              zIndex: 1000,
+              background: '#111827',
+              color: '#fff',
+              padding: '10px 16px',
+              borderRadius: '8px',
+              boxShadow: '0 4px 12px rgba(0,0,0,0.25)',
+              fontSize: '0.9rem',
+              fontWeight: 500,
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {rerouteToast}
+          </div>
+        )}
         <APIProvider apiKey={import.meta.env.VITE_GOOGLE_MAPS_BROWSER_KEY}>
           <GoogleMap
             defaultCenter={ST_JOHNS}
@@ -906,26 +1174,89 @@ export default function App() {
             mapId="DEMO_MAP_ID"
             style={{ width: '100%', height: '100%' }}
           >
-            {origin && (
-              <AdvancedMarker position={{ lat: origin.lat, lng: origin.lon }} title={`Start: ${origin.label}`}>
-                <span className="marker-dot marker-start" />
-              </AdvancedMarker>
+            {mapWaypoints ? (
+              <>
+                <AdvancedMarker
+                  position={{ lat: mapWaypoints[0].lat, lng: mapWaypoints[0].lon }}
+                  title={`Start: ${mapWaypoints[0].label ?? 'Start'}`}
+                >
+                  <span className="marker-dot marker-start" />
+                </AdvancedMarker>
+                {mapWaypoints.slice(1, -1).map((wp, idx) => (
+                  <AdvancedMarker
+                    key={`wp-stop-${idx}-${wp.lat}-${wp.lon}`}
+                    position={{ lat: wp.lat, lng: wp.lon }}
+                    title={`Stop ${idx + 1}: ${wp.label ?? `Stop ${idx + 1}`}`}
+                  >
+                    <span className="marker-stop">{idx + 1}</span>
+                  </AdvancedMarker>
+                ))}
+                <AdvancedMarker
+                  position={{
+                    lat: mapWaypoints[mapWaypoints.length - 1].lat,
+                    lng: mapWaypoints[mapWaypoints.length - 1].lon,
+                  }}
+                  title={`Destination: ${mapWaypoints[mapWaypoints.length - 1].label ?? 'Destination'}`}
+                >
+                  <span className="marker-dot marker-dest" />
+                </AdvancedMarker>
+              </>
+            ) : (
+              <>
+                {origin && (
+                  <AdvancedMarker position={{ lat: origin.lat, lng: origin.lon }} title={`Start: ${origin.label}`}>
+                    <span className="marker-dot marker-start" />
+                  </AdvancedMarker>
+                )}
+                {stops.map((stop, idx) => (
+                  <AdvancedMarker
+                    key={stop._key ?? `${stop.id ?? stop.label}-${idx}`}
+                    position={{ lat: stop.lat, lng: stop.lon }}
+                    title={`Stop ${idx + 1}: ${stop.label}`}
+                  >
+                    <span className="marker-stop">{idx + 1}</span>
+                  </AdvancedMarker>
+                ))}
+                {dest && (
+                  <AdvancedMarker position={{ lat: dest.lat, lng: dest.lon }} title={`Destination: ${dest.label}`}>
+                    <span className="marker-dot marker-dest" />
+                  </AdvancedMarker>
+                )}
+              </>
             )}
-            {stops.map((stop, idx) => (
+            {nav.position && (isNavigating || nav.status === 'arrived') && (
               <AdvancedMarker
-                key={stop._key ?? `${stop.id ?? stop.label}-${idx}`}
-                position={{ lat: stop.lat, lng: stop.lon }}
-                title={`Stop ${idx + 1}: ${stop.label}`}
+                position={{ lat: nav.position.lat, lng: nav.position.lon }}
+                title={navSource === 'simulated' ? 'Simulated vehicle' : 'Your vehicle'}
+                zIndex={1000}
               >
-                <span className="marker-stop">{idx + 1}</span>
-              </AdvancedMarker>
-            ))}
-            {dest && (
-              <AdvancedMarker position={{ lat: dest.lat, lng: dest.lon }} title={`Destination: ${dest.label}`}>
-                <span className="marker-dot marker-dest" />
+                <div
+                  style={{
+                    width: '28px',
+                    height: '28px',
+                    borderRadius: '50%',
+                    background: '#111827',
+                    color: '#fff',
+                    border: '2px solid #fff',
+                    boxShadow: '0 2px 6px rgba(0,0,0,0.45)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    fontSize: '15px',
+                  }}
+                  aria-label="Vehicle position"
+                >
+                  🚗
+                </div>
               </AdvancedMarker>
             )}
-            <RoutePolyline origin={origin} stops={stops} dest={dest} route={route} />
+            <RoutePolyline
+              origin={origin}
+              stops={stops}
+              dest={dest}
+              route={route}
+              routeWaypoints={routeWaypoints}
+            />
           </GoogleMap>
         </APIProvider>
       </div>

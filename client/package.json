@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build"
+    "build": "vite build",
+    "test": "node --test \"src/nav/*.test.js\""
   },
   "dependencies": {
     "@vis.gl/react-google-maps": "^1.10.2",
