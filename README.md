@@ -16,6 +16,7 @@ Take-home for the Hariat Associate AI Engineer assessment. Plain-English trip re
    - Server key: restrict to Places API (New), Routes API, Geocoding API.
    - Browser key: restrict to Maps JavaScript API and `http://localhost:5173/*`.
 3. `docker compose up -d` (creates the schema on first start; after schema changes run `docker compose down -v` first. This wipes local data).
+   - The `nav` owner role is used only for schema init. The app connects as `nav_app` (created by `server/src/db/roles.sql`), which has SELECT/INSERT/UPDATE/DELETE only and no DDL.
 
 ## Run
 ```
@@ -38,6 +39,7 @@ cd client && npm install && npm run dev     # terminal 2, http://localhost:5173
 - Live navigation: GPS watch or labeled simulated drive, off-route detection (50 m, 3 consecutive fixes), automatic reroute (max 1 per 20 s), progress-based ETA with periodic provider refresh. Positions stay in the browser and are not stored.
 - Grounding rule: the model may not introduce place names the user never mentioned; the server asks instead.
 - Nearby stops can be swapped among verified alternatives; swaps are recomputed deterministically.
+- Prompt-injection resistance (Capability J): tool allow-list and place refs, sanitized third-party place text, URL-stripped plan notes, redacted logs, a per-user planner rate limit, a least-privilege DB role and data retention. See [docs/SECURITY.md](docs/SECURITY.md).
 
 ## REST API
 All endpoints except `/api/health`, `/api/health/db`, and `POST /api/session` require `Authorization: Bearer <token>`.

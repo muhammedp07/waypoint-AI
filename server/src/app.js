@@ -16,6 +16,7 @@ import { buildToolRegistry } from './ai/tools.js';
 import * as plannerPromptV1 from './ai/prompts/planner.v1.js';
 import { createPlanner } from './ai/planner.js';
 import { deadlineFromLocal, evaluatePlan } from './planning/feasibility.js';
+import { redact } from './security/redact.js';
 
 const latLon = z.object({
   lat: z.number().min(-90).max(90),
@@ -163,6 +164,7 @@ export function createApp({
   sessionStore = defaultSessionStore,
   planner,
   pendingStore = createPendingStore(),
+  planRateLimit = 10,
 } = {}) {
   const activePlanner = planner ?? createDefaultPlanner(mapsProvider);
   const confirmedPlans = createPendingStore();
@@ -174,6 +176,16 @@ export function createApp({
   app.use('/api', rateLimit({ windowMs: 60_000, limit: 60, standardHeaders: true, legacyHeaders: false }));
 
   const requireSession = createRequireSession((tokenHash) => sessionStore.findActiveSession(tokenHash));
+
+  // Planner calls cost LLM quota: stricter per-user limit, applied after requireSession sets req.userId.
+  const planLimiter = rateLimit({
+    windowMs: 60_000,
+    limit: planRateLimit,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (req) => (req.userId ? `user:${req.userId}` : `ip:${req.ip}`),
+    message: { error: { code: 'RATE_LIMITED', message: 'Too many planning requests. Try again in a minute.' } },
+  });
 
   app.get('/api/health', (_req, res) => res.json({ status: 'ok' }));
 
@@ -203,7 +215,7 @@ export function createApp({
     res.json({ places: await mapsProvider.searchNearby({ lat, lon }, { includedTypes, radiusM }) });
   }));
 
-  app.post('/api/plan', requireSession, ah(async (req, res) => {
+  app.post('/api/plan', requireSession, planLimiter, ah(async (req, res) => {
     const body = planBody.parse(req.body);
     const result = await activePlanner.run({
       userText: body.text,
@@ -226,7 +238,7 @@ export function createApp({
     return res.status(200).json(formatPlanResponse(planId, result));
   }));
 
-  app.post('/api/plan/:planId/answer', requireSession, ah(async (req, res) => {
+  app.post('/api/plan/:planId/answer', requireSession, planLimiter, ah(async (req, res) => {
     const planId = planIdParam.parse(req.params.planId);
     const body = planAnswerBody.parse(req.body);
     const pending = pendingStore.get(planId);
@@ -253,7 +265,7 @@ export function createApp({
     return res.status(200).json(formatPlanResponse(planId, result));
   }));
 
-  app.post('/api/plan/:planId/swap', requireSession, ah(async (req, res) => {
+  app.post('/api/plan/:planId/swap', requireSession, planLimiter, ah(async (req, res) => {
     const planId = planIdParam.parse(req.params.planId);
     const body = planSwapBody.parse(req.body);
     const pending = pendingStore.get(planId);
@@ -306,6 +318,8 @@ export function createApp({
       lon: newPlace.lon,
       providerPlaceId: newPlace.providerPlaceId ?? null,
       openNow: chosenAlt.openNow ?? null,
+      injectionSuspected: Boolean(newPlace.injectionSuspected),
+      demoInjected: Boolean(newPlace.demoInjected),
       alternatives: updatedAlts,
     };
     const updatedStops = stops.map((s, idx) => (idx === body.stopIndex ? updatedStop : s));
@@ -352,7 +366,7 @@ export function createApp({
     return res.status(200).json({ status: 'awaiting_confirmation', plan: updatedPlan });
   }));
 
-  app.post('/api/plan/:planId/confirm', requireSession, ah(async (req, res) => {
+  app.post('/api/plan/:planId/confirm', requireSession, planLimiter, ah(async (req, res) => {
     const planId = planIdParam.parse(req.params.planId);
     const idempotencyKey = idempotencyKeyHeader.parse(req.get('Idempotency-Key'));
     const body = planConfirmBody.parse(req.body);
@@ -479,7 +493,7 @@ export function createApp({
     if (err instanceof ProviderError) {
       return res.status(err.status).json({ error: { code: err.code, message: err.message } });
     }
-    console.error(err); // Day 4: replace with redacted structured logger
+    console.error(redact(err?.stack ?? String(err)));
     res.status(500).json({ error: { code: 'INTERNAL', message: 'Something went wrong.' } });
   });
 

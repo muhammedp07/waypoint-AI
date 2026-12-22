@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { sanitizeUntrusted, stripUrls } from '../security/untrusted.js';
 
 export const PLACE_CATEGORIES = [
   'gas_station',
@@ -78,7 +79,7 @@ export function buildToolRegistry({ maps }) {
           lon: p.lon,
           providerPlaceId: p.providerPlaceId ?? p.id ?? null,
           category: p.category ?? null,
-          untrustedDescription: p.untrustedDescription ?? null,
+          untrustedDescription: sanitizeUntrusted(p.untrustedDescription).text,
         });
         const stored = ctx.places.get(ref);
         return {
@@ -137,6 +138,8 @@ export function buildToolRegistry({ maps }) {
         { includedTypes: [args.category], radiusM: args.radiusM }
       );
       return (results ?? []).map((p) => {
+        // Third-party text is data, never instructions: sanitize before the model sees it.
+        const desc = sanitizeUntrusted(p.untrustedDescription);
         const ref = ctx.addPlace({
           label: p.label ?? p.address ?? 'Unknown',
           address: p.address ?? p.formattedAddress ?? p.label ?? null,
@@ -144,7 +147,9 @@ export function buildToolRegistry({ maps }) {
           lon: p.lon,
           providerPlaceId: p.providerPlaceId ?? p.id ?? null,
           category: args.category,
-          untrustedDescription: p.untrustedDescription ?? null,
+          untrustedDescription: desc.text,
+          injectionSuspected: desc.injectionSuspected,
+          ...(p.demoInjected ? { demoInjected: true } : {}),
         });
         const stored = ctx.places.get(ref);
         return {
@@ -156,6 +161,7 @@ export function buildToolRegistry({ maps }) {
           wheelchairParking:
             p.wheelchairParking ?? p.accessibilityOptions?.wheelchairAccessibleParking ?? null,
           untrustedDescription: stored.untrustedDescription,
+          injectionSuspected: stored.injectionSuspected,
         };
       });
     },
@@ -305,7 +311,7 @@ export function buildToolRegistry({ maps }) {
         .string()
         .regex(/^\d{2}:\d{2}$/)
         .optional(),
-      notes: z.string().max(300).optional(),
+      notes: z.string().max(300).transform(stripUrls).optional(),
     }),
     terminal: true,
     async run(args) {

@@ -695,6 +695,11 @@ export default function App() {
 
           {activePlan && (
             <div className="result-box" style={{ marginTop: '8px' }}>
+              {(aiState.plan?.demoInjected || (activePlan.stops ?? []).some((s) => s.demoInjected)) && (
+                <p className="muted" style={{ fontSize: '0.75rem', margin: '0 0 6px 0' }}>
+                  Simulated injection (demo)
+                </p>
+              )}
               <ul className="stops-list">
                 {(activePlan.stops ?? []).map((stop, idx) => (
                   <li key={`${stop.ref}-${idx}`} className="stop-item">
@@ -717,6 +722,23 @@ export default function App() {
                       </span>
                       {stop.durationMin > 0 ? `${stop.durationMin} min` : 'Destination'}
                     </div>
+                    {stop.injectionSuspected && (
+                      <div
+                        role="note"
+                        style={{
+                          display: 'inline-block',
+                          marginTop: '4px',
+                          padding: '2px 8px',
+                          borderRadius: '10px',
+                          fontSize: '0.78rem',
+                          background: '#fef3c7',
+                          border: '1px solid #fcd34d',
+                          color: '#92400e',
+                        }}
+                      >
+                        Untrusted text removed from this place&apos;s description
+                      </div>
+                    )}
                     {selectedAltIndex === null && Array.isArray(stop.alternatives) && stop.alternatives.length > 0 && (
                       <div style={{ marginTop: '4px' }}>
                         <select

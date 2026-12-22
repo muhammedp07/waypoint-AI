@@ -10,5 +10,6 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./server/src/db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./server/src/db/roles.sql:/docker-entrypoint-initdb.d/02-roles.sql:ro
 volumes:
   pgdata:
