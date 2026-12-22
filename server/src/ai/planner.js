@@ -7,8 +7,15 @@ import {
   needsClarification,
   normalizeQuery,
 } from '../planning/ambiguity.js';
+import { redact } from '../security/redact.js';
 
 const RETRY_DELAY_MS = 300;
+
+function logError(err) {
+  console.error(
+    redact(['[planner]', err?.name, err?.code, err?.message, err?.stack?.split('\n')[1]].join(' '))
+  );
+}
 const USER_CHOSE_RE = /^User chose (\S+)$/i;
 
 function sleep(ms) {
@@ -70,6 +77,8 @@ function createContext(
       providerPlaceId: place.providerPlaceId ?? null,
       category: place.category ?? null,
       untrustedDescription: place.untrustedDescription ?? null,
+      injectionSuspected: Boolean(place.injectionSuspected),
+      ...(place.demoInjected ? { demoInjected: true } : {}),
     });
     return ref;
   }
@@ -125,7 +134,7 @@ async function checkStopGrounding(stops, ctx, userText, geocodeTool) {
           optionRefs = res.places.map((p) => p.ref);
         }
       } catch (err) {
-        console.error('[planner]', err?.name, err?.code, err?.message, err?.stack?.split('\n')[1]);
+        logError(err);
       }
     }
 
@@ -220,7 +229,7 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
           tools: declarations,
         });
       } catch (err) {
-        console.error('[planner]', err?.name, err?.code, err?.message, err?.stack?.split('\n')[1]);
+        logError(err);
         const code = err?.code ?? 'INTERNAL';
         emitLog({ startMs, success: false, toolCalls, errorCode: code });
         return { status: 'failed', fallback: 'manual_entry', code };
@@ -358,6 +367,8 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
               category,
               required: s.required,
               durationMin: idx === lastIdx ? 0 : getStopDurationMin(category),
+              injectionSuspected: Boolean(place.injectionSuspected),
+              ...(place.demoInjected ? { demoInjected: true } : {}),
               ...(nearbyCall ? { openNow: matchedNearby?.openNow ?? null, alternatives: stopAlternatives } : {}),
             };
           });
@@ -369,7 +380,7 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
               computeRouteTool.run({ refs: ['origin', ...resolvedStops.map((s) => s.ref)] }, ctx)
             );
           } catch (err) {
-            console.error('[planner]', err?.name, err?.code, err?.message, err?.stack?.split('\n')[1]);
+            logError(err);
             const code = err instanceof ProviderError ? err.code : 'PROVIDER_ERROR';
             toolCalls.push({ name, ok: false, errorCode: code });
             functionResponses.push({
@@ -407,7 +418,7 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
                   ),
               });
             } catch (err) {
-              console.error('[planner]', err?.name, err?.code, err?.message, err?.stack?.split('\n')[1]);
+              logError(err);
               altOptions = [];
             }
           }
@@ -419,6 +430,7 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
             alternatives: altOptions,
             ...(deadlineLocalTime ? { deadlineLocalTime } : {}),
             ...(notes !== undefined ? { notes } : {}),
+            ...(Array.from(ctx.places.values()).some((p) => p.demoInjected) ? { demoInjected: true } : {}),
           };
 
           lastProposal = {
@@ -458,7 +470,7 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
             },
           });
         } catch (err) {
-          console.error('[planner]', err?.name, err?.code, err?.message, err?.stack?.split('\n')[1]);
+          logError(err);
           const code = err instanceof ProviderError ? err.code : 'TOOL_ERROR';
           toolCalls.push({ name, ok: false, errorCode: code });
           functionResponses.push({
@@ -475,7 +487,7 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
       }
     }
 
-    console.error('[planner]', undefined, 'MAX_STEPS_EXCEEDED', 'Step limit reached', undefined);
+    console.error(redact('[planner] MAX_STEPS_EXCEEDED Step limit reached'));
     emitLog({ startMs, success: false, toolCalls, errorCode: 'MAX_STEPS_EXCEEDED' });
     return { status: 'failed', fallback: 'manual_entry', code: 'MAX_STEPS_EXCEEDED' };
   }
