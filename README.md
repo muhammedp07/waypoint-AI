@@ -24,8 +24,20 @@ cd server && npm install && npm run dev     # terminal 1, http://localhost:3001
 cd client && npm install && npm run dev     # terminal 2, http://localhost:5173
 ```
 
-## Tests
-`cd server && npm test` and `cd client && npm test`. All tests use stubbed maps/model providers and never call paid APIs.
+## Testing & evaluation
+<!-- CI badge: placeholder until the workflow has run on GitHub. -->
+[![CI](https://github.com/muhammedp07/waypoint-AI/actions/workflows/ci.yml/badge.svg)](https://github.com/muhammedp07/waypoint-AI/actions/workflows/ci.yml)
+
+```
+cd server && npm test               # unit + API tests (stubbed maps, model and DB)
+cd server && npm run eval:offline   # 14 scripted eval cases through the real API; exits 1 on any failure
+cd server && npm run eval:live      # same cases against Gemini (needs GEMINI_API_KEY; 4 s pause between cases)
+cd client && npm test && npm run build
+```
+
+- Eval cases cover ambiguity, ordering, deadlines, malformed tool output, hallucination, prompt injection (place data and user text), timeouts, provider outages, location denial, typos and mid-trip changes. Results, metrics (task success, tool-call correctness, clarification precision/recall, p50/p95 latency, tokens) and the model id are in [docs/TEST_CASES.md](docs/TEST_CASES.md). Live results are recorded as they came back, failures included.
+- CI (`.github/workflows/ci.yml`) runs server tests, the offline eval, client tests and the client build on every push and pull request. It needs no secrets.
+- Nothing in `npm test` or `eval:offline` calls a paid API.
 
 ## Implemented so far
 - Location permission with graceful denial and typed-address fallback
@@ -40,6 +52,7 @@ cd client && npm install && npm run dev     # terminal 2, http://localhost:5173
 - Grounding rule: the model may not introduce place names the user never mentioned; the server asks instead.
 - Nearby stops can be swapped among verified alternatives; swaps are recomputed deterministically.
 - Prompt-injection resistance (Capability J): tool allow-list and place refs, sanitized third-party place text, URL-stripped plan notes, redacted logs, a per-user planner rate limit, a least-privilege DB role and data retention. See [docs/SECURITY.md](docs/SECURITY.md).
+- Evaluation and CI: 14 offline/live eval cases with success, tool-call, clarification, latency and token metrics ([docs/TEST_CASES.md](docs/TEST_CASES.md)); planner events record tokens and prompt version; `GET /api/eval/summary` reports per-user success rate, p50/p95 latency and top error codes; GitHub Actions runs tests and the offline eval on every push.
 
 ## REST API
 All endpoints except `/api/health`, `/api/health/db`, and `POST /api/session` require `Authorization: Bearer <token>`.
@@ -58,6 +71,7 @@ All endpoints except `/api/health`, `/api/health/db`, and `POST /api/session` re
 - `GET /api/trips/:id` — Returns a single saved trip and its stops if owned by the current user.
 - `DELETE /api/trips/:id` — Deletes a single saved trip if owned by the current user.
 - `DELETE /api/trips` — Deletes all saved trips for the current user.
+- `GET /api/eval/summary` — The current user's planner stats: event count, success rate, p50/p95 latency and top error codes.
 
 Example `POST /api/plan` request:
 ```json

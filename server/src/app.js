@@ -7,7 +7,8 @@ import { z } from 'zod';
 import { maps } from './providers/maps/index.js';
 import { pool } from './db/pool.js';
 import * as defaultTripsRepo from './db/trips.js';
-import { insertEvalEvent } from './db/events.js';
+import * as defaultEventsRepo from './db/events.js';
+import { summarizeEvents } from './observability/stats.js';
 import { createRequireSession, createSessionHandler, defaultSessionStore } from './auth.js';
 import { config } from './config.js';
 import { ProviderError } from './errors.js';
@@ -121,7 +122,7 @@ function createDefaultPlanner(mapsProvider) {
     prompt: plannerPromptV1,
     maxSteps: config.AI_MAX_STEPS,
     logEvent: (evt) => {
-      insertEvalEvent(evt).catch(() => {});
+      defaultEventsRepo.insertEvalEvent(evt).catch(() => {});
     },
   });
 }
@@ -161,6 +162,7 @@ const ah = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch
 export function createApp({
   mapsProvider = maps,
   tripsRepo = defaultTripsRepo,
+  eventsRepo = defaultEventsRepo,
   sessionStore = defaultSessionStore,
   planner,
   pendingStore = createPendingStore(),
@@ -216,11 +218,16 @@ export function createApp({
   }));
 
   app.post('/api/plan', requireSession, planLimiter, ah(async (req, res) => {
+    // Location denied and no typed start: a clear code the client can act on, not a generic 400.
+    if (req.body?.origin == null) {
+      return res.status(400).json({ error: { code: 'ORIGIN_REQUIRED', message: 'Set a start first.' } });
+    }
     const body = planBody.parse(req.body);
     const result = await activePlanner.run({
       userText: body.text,
       origin: body.origin,
       clientNowIso: body.clientNowIso,
+      userId: req.userId,
     });
     if (result.status === 'failed') {
       return res.status(200).json(formatPlanResponse(null, result));
@@ -251,6 +258,7 @@ export function createApp({
       origin: pending.origin,
       clientNowIso: pending.clientNowIso ?? new Date().toISOString(),
       history: pending.state,
+      userId: req.userId,
     });
     if (result.status === 'failed') {
       pendingStore.delete(planId);
@@ -436,6 +444,11 @@ export function createApp({
     confirmedPlans.set(confirmCacheKey, { tripId: trip.id, trip });
 
     return res.status(201).json({ trip });
+  }));
+
+  app.get('/api/eval/summary', requireSession, ah(async (req, res) => {
+    const events = await eventsRepo.listEvalEventsForUser(req.userId);
+    res.json(summarizeEvents(events));
   }));
 
   app.post('/api/trips', requireSession, ah(async (req, res) => {

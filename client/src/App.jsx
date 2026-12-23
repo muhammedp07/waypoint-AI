@@ -88,6 +88,7 @@ async function postPlanApi(path, body, extraHeaders = {}) {
     body: JSON.stringify(body),
   });
   const data = await res.json().catch(() => null);
+  if (data?.error?.code === 'ORIGIN_REQUIRED') throw new Error('Set a start first');
   if (!res.ok) throw new Error(data?.error?.message ?? `Request failed (${res.status})`);
   return data;
 }

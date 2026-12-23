@@ -718,3 +718,144 @@ test('15. propose_plan attaches up to 3 alternatives from the same search_nearby
   ]);
   assert.equal(res.plan.stops[1].alternatives, undefined);
 });
+
+test('16. follow-up on a resumed plan keeps names grounded in the original request', async () => {
+  const geocodeQueries = [];
+  const maps = {
+    async geocode(query) {
+      geocodeQueries.push(query);
+      if (query === 'Avalon Mall') {
+        return [{ id: 'm1', label: 'Avalon Mall', address: '48 Kenmount Rd', lat: 47.5605, lon: -52.7519 }];
+      }
+      // A category search returns several matches, like the real provider.
+      return [
+        { id: 'g1', label: 'Esso', lat: 47.56, lon: -52.72 },
+        { id: 'g2', label: 'Shell', lat: 47.561, lon: -52.721 },
+      ];
+    },
+    async searchNearby(_center, { includedTypes }) {
+      if (includedTypes[0] === 'gas_station') {
+        return [{ id: 'g1', label: 'Esso', address: '1 Main St', lat: 47.56, lon: -52.72 }];
+      }
+      return [{ id: 'ph1', label: 'Pharmacy One', address: '2 Main St', lat: 47.565, lon: -52.73 }];
+    },
+    async route() {
+      return { distanceM: 5000, durationS: 600, legs: [] };
+    },
+  };
+
+  const model = createFakeModel([
+    { name: 'geocode_place', args: { query: 'Avalon Mall' } },
+    { name: 'search_nearby_places', args: { category: 'gas_station', nearRef: 'p1' } },
+    {
+      name: 'propose_plan',
+      args: { stops: [{ ref: 'p2', category: 'gas_station', required: true }, { ref: 'p1', required: true }] },
+    },
+    { name: 'search_nearby_places', args: { category: 'pharmacy', nearRef: 'p2' } },
+    {
+      name: 'propose_plan',
+      args: {
+        stops: [
+          { ref: 'p2', category: 'gas_station', required: true },
+          { ref: 'p3', category: 'pharmacy', required: true },
+          { ref: 'p1', required: true },
+        ],
+      },
+    },
+  ]);
+
+  const planner = createPlanner({ model, tools: buildToolRegistry({ maps }), prompt, maxSteps: 8 });
+  const first = await planner.run({
+    userText: 'take me to Avalon Mall and stop for gas',
+    origin: ORIGIN,
+    clientNowIso: NOW_ISO,
+  });
+  assert.equal(first.status, 'awaiting_confirmation');
+
+  const second = await planner.run({
+    userText: 'add a pharmacy after the gas station',
+    origin: ORIGIN,
+    clientNowIso: NOW_ISO,
+    history: first.state,
+  });
+
+  assert.equal(second.status, 'awaiting_confirmation');
+  assert.deepEqual(
+    second.plan.stops.map((s) => s.label),
+    ['Esso', 'Pharmacy One', 'Avalon Mall']
+  );
+  assert.deepEqual(geocodeQueries, ['Avalon Mall']);
+});
+
+function mallMaps() {
+  return {
+    async geocode(query) {
+      const q = query.toLowerCase();
+      if (q === 'the mall' || q === 'mall') {
+        return [
+          { id: 'avalon', label: 'Avalon Mall', address: '48 Kenmount Rd', lat: 47.5605, lon: -52.7519 },
+          { id: 'village', label: 'Village Shopping Centre', address: '430 Topsail Rd', lat: 47.5345, lon: -52.7495 },
+        ];
+      }
+      if (q.includes('avalon')) {
+        return [{ id: 'avalon', label: 'Avalon Mall', address: '48 Kenmount Rd', lat: 47.5605, lon: -52.7519 }];
+      }
+      return [];
+    },
+    async searchNearby() {
+      return [];
+    },
+    async route() {
+      return { distanceM: 0, durationS: 0, legs: [] };
+    },
+  };
+}
+
+test('17. clarification offers every verified mall even when the model lists only one (live case 1 regression)', async () => {
+  // What the live model did: geocoded "the mall" (2 matches) and "Avalon Mall", then offered one ref.
+  const model = createFakeModel([
+    { name: 'geocode_place', args: { query: 'the mall' } },
+    { name: 'geocode_place', args: { query: 'Avalon Mall' } },
+    { name: 'ask_clarification', args: { question: 'Did you mean Avalon Mall?', candidateRefs: ['p3'] } },
+  ]);
+  const planner = createPlanner({ model, tools: buildToolRegistry({ maps: mallMaps() }), prompt, maxSteps: 8 });
+  const res = await planner.run({ userText: 'take me to the mall', origin: ORIGIN, clientNowIso: NOW_ISO });
+
+  assert.equal(res.status, 'needs_clarification');
+  assert.deepEqual(
+    res.options.map((o) => o.label),
+    ['Avalon Mall', 'Village Shopping Centre']
+  );
+  assert.equal(res.enforcedBy, 'server');
+  assert.equal(res.reason, 'verified_options');
+  // Never invented: every option is a place a tool returned in this session.
+  const known = new Set(res.state.places.map((p) => p.ref));
+  assert.ok(res.options.every((o) => known.has(o.ref)));
+});
+
+test('18. clarification with unknown refs falls back to the verified matches, never to invented options', async () => {
+  const model = createFakeModel([
+    { name: 'geocode_place', args: { query: 'mall' } },
+    { name: 'ask_clarification', args: { question: 'Which mall?', candidateRefs: ['p9', 'p42'] } },
+  ]);
+  const planner = createPlanner({ model, tools: buildToolRegistry({ maps: mallMaps() }), prompt, maxSteps: 8 });
+  const res = await planner.run({ userText: 'take me to the mall', origin: ORIGIN, clientNowIso: NOW_ISO });
+
+  assert.deepEqual(
+    res.options.map((o) => o.ref),
+    ['p1', 'p2']
+  );
+});
+
+test('19. clarification without a verified ambiguous match adds nothing', async () => {
+  const model = createFakeModel([
+    { name: 'geocode_place', args: { query: '742 Unicorn Lane' } },
+    { name: 'ask_clarification', args: { question: 'Can you check the address?', candidateRefs: ['p1'] } },
+  ]);
+  const planner = createPlanner({ model, tools: buildToolRegistry({ maps: mallMaps() }), prompt, maxSteps: 8 });
+  const res = await planner.run({ userText: 'take me to 742 Unicorn Lane', origin: ORIGIN, clientNowIso: NOW_ISO });
+
+  assert.equal(res.status, 'needs_clarification');
+  assert.deepEqual(res.options, []);
+  assert.equal(res.enforcedBy, undefined);
+});

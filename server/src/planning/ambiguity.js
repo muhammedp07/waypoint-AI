@@ -95,6 +95,13 @@ export function addsUngroundedName({ query, userText, originLabel }) {
   return queryTokens.some((t) => !grounded.has(t));
 }
 
+// Every generic term in the text, longest first (e.g. "gas station" before "gas").
+export function extractGenericTerms(userText) {
+  if (typeof userText !== 'string' || !userText.trim()) return [];
+  const lower = userText.toLowerCase();
+  return GENERIC_TERMS_BY_LENGTH.filter((term) => new RegExp(`\\b${escapeRegExp(term)}\\b`).test(lower));
+}
+
 export function extractGenericTerm(userText) {
   if (typeof userText !== 'string' || !userText.trim()) return null;
   const lower = userText.toLowerCase();

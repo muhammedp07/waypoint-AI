@@ -5,7 +5,9 @@
   "scripts": {
     "dev": "node --watch src/index.js",
     "start": "node src/index.js",
-    "test": "node --test"
+    "test": "node --test",
+    "eval:offline": "node evals/run.js --mode=offline",
+    "eval:live": "node evals/run.js --mode=live"
   },
   "dependencies": {
     "@googlemaps/polyline-codec": "^1.0.28",
