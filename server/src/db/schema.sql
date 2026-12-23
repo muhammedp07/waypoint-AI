@@ -58,13 +58,17 @@ CREATE TABLE eval_events (
   trip_id uuid REFERENCES trips(id) ON DELETE SET NULL,
   kind text NOT NULL,
   model text,
+  prompt_version text,
   latency_ms integer,
   success boolean NOT NULL,
   tool_calls jsonb,
   error_code text,
+  tokens_in integer,
+  tokens_out integer,
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE INDEX idx_trips_user ON trips(user_id, created_at DESC);
 CREATE INDEX idx_stops_trip ON stops(trip_id, position);
 CREATE INDEX idx_eval_kind ON eval_events(kind, created_at DESC);
+CREATE INDEX idx_eval_user ON eval_events(user_id, created_at DESC);

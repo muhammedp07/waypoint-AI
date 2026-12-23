@@ -4,8 +4,10 @@ import { alternatives, deadlineFromLocal, evaluatePlan } from '../planning/feasi
 import {
   addsUngroundedName,
   extractGenericTerm,
+  extractGenericTerms,
   needsClarification,
   normalizeQuery,
+  tokens,
 } from '../planning/ambiguity.js';
 import { redact } from '../security/redact.js';
 
@@ -145,6 +147,45 @@ async function checkStopGrounding(stops, ctx, userText, geocodeTool) {
   return null;
 }
 
+function placeKey(place) {
+  return place.providerPlaceId ?? `${place.lat},${place.lon}`;
+}
+
+// Clarification options come from verified tool results, never from the model alone.
+// If this session geocoded a vague term from the request ("mall") and got 2+ matches,
+// those places are offered even when the model listed fewer. Duplicates are merged.
+function clarificationOptionRefs(modelRefs, ctx, userText) {
+  const modelPlaces = modelRefs.map((ref) => ctx.places.get(ref)).filter(Boolean);
+  const modelKeys = new Set(modelPlaces.map(placeKey));
+
+  const termKeys = extractGenericTerms(userText).map((t) => tokens(t).join(' '));
+  const candidates = ctx.geocodeCalls.filter(
+    (c) =>
+      c.refs.length >= 2 &&
+      termKeys.includes(tokens(c.query).join(' ')) &&
+      !c.refs.some((ref) => ctx.userChosenRefs.has(ref))
+  );
+  const callKeys = (c) => c.refs.map((ref) => ctx.places.get(ref)).filter(Boolean).map(placeKey);
+  let relevant = candidates.filter((c) => callKeys(c).some((k) => modelKeys.has(k)));
+  if (relevant.length === 0 && modelPlaces.length < 2 && candidates.length > 0) {
+    // Model offered too little to choose from: use the calls for the first vague term found.
+    const firstKey = termKeys.find((k) => candidates.some((c) => tokens(c.query).join(' ') === k));
+    relevant = candidates.filter((c) => tokens(c.query).join(' ') === firstKey);
+  }
+
+  const verifiedPlaces = relevant.flatMap((c) => c.refs.map((ref) => ctx.places.get(ref)).filter(Boolean));
+  const seen = new Set();
+  const refs = [];
+  for (const place of [...verifiedPlaces, ...modelPlaces]) {
+    const key = placeKey(place);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    refs.push(place.ref);
+  }
+  const added = verifiedPlaces.some((p) => !modelKeys.has(placeKey(p)));
+  return { refs: refs.slice(0, 4), added };
+}
+
 async function runWithRetry(fn) {
   try {
     return await fn();
@@ -158,7 +199,7 @@ async function runWithRetry(fn) {
 export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = () => { } }) {
   const declarations = Array.from(tools.values()).map((t) => t.declaration);
 
-  function emitLog({ startMs, success, toolCalls, errorCode }) {
+  function emitLog({ startMs, meta, success, toolCalls, errorCode }) {
     logEvent({
       kind: 'plan',
       model: model.name,
@@ -167,12 +208,17 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
       success,
       toolCalls,
       errorCode: errorCode ?? null,
+      userId: meta.userId,
+      tokensIn: meta.tokensIn,
+      tokensOut: meta.tokensOut,
     });
   }
 
-  async function run({ userText, origin, clientNowIso, history }) {
+  async function run({ userText, origin, clientNowIso, history, userId = null }) {
     const startMs = Date.now();
     const toolCalls = [];
+    // Token counts stay null when the model reports no usage (e.g. fakes in tests).
+    const meta = { userId, tokensIn: null, tokensOut: null };
 
     const initialPlaces =
       history && !Array.isArray(history) && Array.isArray(history.places) ? history.places : [];
@@ -207,7 +253,13 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
     } else if (!ctx.originalUserText && typeof userText === 'string') {
       ctx.originalUserText = userText;
     }
-    const effectiveUserText = choseMatch && ctx.originalUserText ? ctx.originalUserText : userText;
+    // Names grounded in the original request stay grounded on follow-ups ("add a pharmacy ...").
+    let effectiveUserText = userText;
+    if (choseMatch && ctx.originalUserText) {
+      effectiveUserText = ctx.originalUserText;
+    } else if (ctx.originalUserText && ctx.originalUserText !== userText) {
+      effectiveUserText = `${ctx.originalUserText}\n${userText}`;
+    }
 
     const priorContents = Array.isArray(history)
       ? history.slice()
@@ -231,8 +283,16 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
       } catch (err) {
         logError(err);
         const code = err?.code ?? 'INTERNAL';
-        emitLog({ startMs, success: false, toolCalls, errorCode: code });
+        emitLog({ startMs, meta, success: false, toolCalls, errorCode: code });
         return { status: 'failed', fallback: 'manual_entry', code };
+      }
+
+      const usage = response.usage;
+      if (Number.isFinite(usage?.promptTokenCount)) {
+        meta.tokensIn = (meta.tokensIn ?? 0) + usage.promptTokenCount;
+      }
+      if (Number.isFinite(usage?.candidatesTokenCount)) {
+        meta.tokensOut = (meta.tokensOut ?? 0) + usage.candidatesTokenCount;
       }
 
       if (response.modelContent) {
@@ -260,7 +320,7 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
         if (tool.requiresConfirmation) {
           if (lastProposal) {
             toolCalls.push({ name, ok: true, errorCode: null });
-            emitLog({ startMs, success: true, toolCalls, errorCode: null });
+            emitLog({ startMs, meta, success: true, toolCalls, errorCode: null });
             return lastProposal;
           }
           toolCalls.push({ name, ok: false, errorCode: 'NO_PROPOSAL' });
@@ -286,18 +346,23 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
         }
 
         if (name === 'ask_clarification') {
-          const options = parsed.data.candidateRefs
+          const { refs: optionRefs, added } = clarificationOptionRefs(
+            parsed.data.candidateRefs,
+            ctx,
+            effectiveUserText
+          );
+          const options = optionRefs
             .map((ref) => ctx.places.get(ref))
-            .filter(Boolean)
             .map((p) => ({ ref: p.ref, label: p.label, address: p.address }));
 
           toolCalls.push({ name, ok: true, errorCode: null });
-          emitLog({ startMs, success: true, toolCalls, errorCode: null });
+          emitLog({ startMs, meta, success: true, toolCalls, errorCode: null });
           return {
             status: 'needs_clarification',
             question: parsed.data.question,
             options,
             state: buildState(contents, ctx),
+            ...(added ? { enforcedBy: 'server', reason: 'verified_options' } : {}),
           };
         }
 
@@ -329,7 +394,7 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
               .filter(Boolean)
               .map((p) => ({ ref: p.ref, label: p.label, address: p.address }));
             toolCalls.push({ name, ok: false, errorCode: 'CLARIFICATION_ENFORCED' });
-            emitLog({ startMs, success: true, toolCalls, errorCode: 'CLARIFICATION_ENFORCED' });
+            emitLog({ startMs, meta, success: true, toolCalls, errorCode: 'CLARIFICATION_ENFORCED' });
             return {
               status: 'needs_clarification',
               question: `Which ${normalizedTerm} did you mean?`,
@@ -440,7 +505,7 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
           };
 
           toolCalls.push({ name, ok: true, errorCode: null });
-          emitLog({ startMs, success: true, toolCalls, errorCode: null });
+          emitLog({ startMs, meta, success: true, toolCalls, errorCode: null });
           return lastProposal;
         }
 
@@ -488,7 +553,7 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
     }
 
     console.error(redact('[planner] MAX_STEPS_EXCEEDED Step limit reached'));
-    emitLog({ startMs, success: false, toolCalls, errorCode: 'MAX_STEPS_EXCEEDED' });
+    emitLog({ startMs, meta, success: false, toolCalls, errorCode: 'MAX_STEPS_EXCEEDED' });
     return { status: 'failed', fallback: 'manual_entry', code: 'MAX_STEPS_EXCEEDED' };
   }
 
