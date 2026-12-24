@@ -1,6 +1,7 @@
 // Agent trace: an ordered, redacted record of what the planner did, shown to the user.
 // Rows carry names, codes, counts, distances and timings only. Never user text, tool args,
-// coordinates, place labels or raw untrusted text.
+// coordinates or raw untrusted text. The one exception is a constraint row, which names the
+// provider places swapped (labels only, URLs removed, length capped).
 
 const SAFE_NAME_RE = /^[a-z][a-z0-9_]{0,39}$/;
 const SAFE_CODE_RE = /^[A-Z][A-Z0-9_]{0,39}$/;
@@ -12,6 +13,12 @@ export function safeName(name) {
 
 export function safeCode(code) {
   return typeof code === 'string' && SAFE_CODE_RE.test(code) ? code : 'ERROR';
+}
+
+// A provider place label, safe to show in a trace row.
+export function safeLabel(label, max = 60) {
+  const text = String(label ?? '').replace(/https?:\/\/\S+|www\.\S+/gi, '').replace(/\s+/g, ' ').trim();
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text || 'place';
 }
 
 function round1(n) {

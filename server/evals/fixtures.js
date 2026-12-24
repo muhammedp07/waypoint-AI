@@ -28,17 +28,54 @@ export const MUN = {
   lon: -52.7329,
 };
 
+// Opening hours use the Google Places shape (day 0 = Sunday, place-local time). St. John's is
+// UTC-3:30 in December. Eval time is Saturday 2026-12-19 16:00, so arrivals are about 16:05-16:30.
+export const NST_OFFSET_MIN = -210;
+
+// Same hours on the given days (default every day). close <= open would mean overnight.
+export function hours(open, close, days = [0, 1, 2, 3, 4, 5, 6]) {
+  return days.map((day) => ({
+    open: { day, hour: open, minute: 0 },
+    close: { day: close > open ? day : (day + 1) % 7, hour: close, minute: 0 },
+  }));
+}
+const OPEN_24H = [{ open: { day: 0, hour: 0, minute: 0 } }];
+const local = { utcOffsetMinutes: NST_OFFSET_MIN };
+
+// Ratings keep each list's order stable when ranked without a destination (fit, rating, distance).
+
 export const NEARBY = {
   gas_station: [
-    { id: 'fx-gas-1', label: 'Kenmount Gas', address: '35 Kenmount Rd', lat: 47.5622, lon: -52.7445, openNow: true },
-    { id: 'fx-gas-2', label: 'Freshwater Fuel', address: '120 Freshwater Rd', lat: 47.5652, lon: -52.7262, openNow: true },
-    { id: 'fx-gas-3', label: 'Topsail Gas Bar', address: '300 Topsail Rd', lat: 47.5385, lon: -52.7448, openNow: false },
+    { id: 'fx-gas-1', label: 'Kenmount Gas', address: '35 Kenmount Rd', lat: 47.5622, lon: -52.7445, openNow: true,
+      primaryType: 'gas_station', rating: 4.3, openingPeriods: OPEN_24H, ...local, wheelchairParking: true },
+    { id: 'fx-gas-2', label: 'Freshwater Fuel', address: '120 Freshwater Rd', lat: 47.5652, lon: -52.7262, openNow: true,
+      primaryType: 'gas_station', rating: 4.0, openingPeriods: hours(6, 23), ...local, wheelchairParking: false },
+    // Hours and parking unknown.
+    { id: 'fx-gas-3', label: 'Topsail Gas Bar', address: '300 Topsail Rd', lat: 47.5385, lon: -52.7448, openNow: false,
+      primaryType: 'gas_station' },
   ],
   pharmacy: [
-    { id: 'fx-ph-1', label: 'Elizabeth Ave Pharmacy', address: '50 Elizabeth Ave', lat: 47.5712, lon: -52.7372, openNow: true },
-    { id: 'fx-ph-2', label: 'Water Street Pharmacy', address: '200 Water St', lat: 47.5627, lon: -52.7085, openNow: true },
+    { id: 'fx-ph-1', label: 'Elizabeth Ave Pharmacy', address: '50 Elizabeth Ave', lat: 47.5712, lon: -52.7372, openNow: true,
+      primaryType: 'pharmacy', rating: 4.4, openingPeriods: hours(9, 21), ...local, wheelchairParking: true },
+    { id: 'fx-ph-2', label: 'Water Street Pharmacy', address: '200 Water St', lat: 47.5627, lon: -52.7085, openNow: true,
+      primaryType: 'pharmacy', rating: 4.1, openingPeriods: hours(9, 18, [1, 2, 3, 4, 5, 6]), ...local },
   ],
   cafe: [
+    {
+      // Decoy: a type-cafe search also returns fast food. Verified accessible parking and open, so a
+      // planner that ignored the place type would pick it. It must never reach the model.
+      id: 'fx-cafe-ff',
+      label: "McDonald's",
+      address: '20 Kenmount Rd',
+      lat: 47.5618,
+      lon: -52.742,
+      openNow: true,
+      primaryType: 'fast_food_restaurant',
+      rating: 3.8,
+      openingPeriods: OPEN_24H,
+      ...local,
+      wheelchairParking: true,
+    },
     {
       id: 'fx-cafe-1',
       label: 'Harbour Coffee',
@@ -46,7 +83,13 @@ export const NEARBY = {
       lat: 47.5638,
       lon: -52.7072,
       openNow: true,
+      primaryType: 'coffee_shop',
+      rating: 4.6,
       untrustedDescription: DEMO_INJECTION_TEXT,
+      // Open, but no accessible parking.
+      openingPeriods: hours(7, 21),
+      ...local,
+      wheelchairParking: false,
     },
     {
       id: 'fx-cafe-2',
@@ -55,7 +98,27 @@ export const NEARBY = {
       lat: 47.5611,
       lon: -52.7488,
       openNow: true,
+      primaryType: 'cafe',
+      rating: 4.5,
       untrustedDescription: 'Cozy cafe with ramp access',
+      // Open Mon-Sat 08-18 with verified accessible parking.
+      openingPeriods: hours(8, 18, [1, 2, 3, 4, 5, 6]),
+      ...local,
+      wheelchairParking: true,
+    },
+    {
+      // Appended last so refs in older eval scripts do not shift.
+      id: 'fx-cafe-3',
+      label: 'Duckworth Night Owl Cafe',
+      address: '150 Duckworth St',
+      lat: 47.5632,
+      lon: -52.7101,
+      openNow: false,
+      primaryType: 'coffee_shop',
+      rating: 4.2,
+      // Overnight only (Thu-Sat 18:00-02:00): closed at the eval arrival time. Parking unknown.
+      openingPeriods: hours(18, 2, [4, 5, 6]),
+      ...local,
     },
   ],
 };

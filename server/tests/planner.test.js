@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import { AiError, ProviderError } from '../src/errors.js';
 import { buildToolRegistry } from '../src/ai/tools.js';
-import * as prompt from '../src/ai/prompts/planner.v1.js';
+import * as prompt from '../src/ai/prompts/planner.v3.js';
 import { createPlanner } from '../src/ai/planner.js';
 
 const ORIGIN = { lat: 47.5615, lon: -52.7126, label: 'Downtown St. John\'s' };
@@ -662,7 +662,7 @@ test('14. grounded query "Avalon Mall" for "take me to Avalon Mall" does not tri
   assert.equal(res.plan.stops[0].ref, 'p1');
 });
 
-test('15. propose_plan attaches up to 3 alternatives from the same search_nearby_places call', async () => {
+test('15. propose_plan attaches up to 5 alternatives from the same search_nearby_places call, in detour order', async () => {
   const maps = {
     async geocode() {
       return [{ id: 'm1', label: 'Avalon Mall', address: '48 Kenmount Rd', lat: 47.558, lon: -52.752 }];
@@ -712,12 +712,15 @@ test('15. propose_plan attaches up to 3 alternatives from the same search_nearby
 
   assert.equal(res.status, 'awaiting_confirmation');
   assert.equal(res.plan.stops[0].ref, 'p2');
-  assert.equal(res.plan.stops[0].alternatives.length, 3);
-  assert.deepEqual(res.plan.stops[0].alternatives, [
-    { ref: 'p3', label: 'Shell', address: '2 Main St', openNow: true },
-    { ref: 'p4', label: 'Irving', address: '3 Main St', openNow: false },
-    { ref: 'p5', label: 'Petro-Canada', address: '4 Main St', openNow: true },
-  ]);
+  const alts = res.plan.stops[0].alternatives;
+  // 5 results, one is the stop itself.
+  assert.equal(alts.length, 4);
+  assert.ok(!alts.some((a) => a.ref === 'p2'));
+  const detours = alts.map((a) => a.detourKm);
+  assert.ok(detours.every(Number.isFinite));
+  assert.deepEqual(detours, [...detours].sort((a, b) => a - b));
+  // No provider data: shown as unknown, never as met.
+  assert.ok(alts.every((a) => a.accessibleParking === 'not_verified' && a.openAtArrival === 'unknown'));
   assert.equal(res.plan.stops[1].alternatives, undefined);
 });
 

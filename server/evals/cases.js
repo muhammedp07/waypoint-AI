@@ -480,6 +480,58 @@ export const cases = [
       );
     },
   },
+  {
+    id: 16,
+    category: 'headline brief example',
+    title: 'Quiet coffee shop with accessible parking, arrive before 4:30',
+    expected:
+      "deadline 16:30 evaluated; coffee shop with verified accessible parking chosen (never the fast-food decoy, which also has it); 'quiet' flagged unverifiable, never verified",
+    userText: 'find a quiet coffee shop with accessible parking and make sure I arrive before 4:30',
+    clientNowIso: NOW_ISO,
+    // The search also returns a McDonald's with verified accessible parking; code drops it by place type, so
+    // p1 Harbour Coffee (no accessible parking), p2 Kenmount Cafe (verified), p3 Duckworth (unknown, closed).
+    script: [
+      call('search_nearby_places', { category: 'cafe', nearRef: 'origin' }),
+      call('propose_plan', {
+        stops: [
+          {
+            ref: 'p2',
+            category: 'cafe',
+            required: true,
+            constraints: { accessibleParking: 'prefer', openAtArrival: 'prefer', qualities: ['quiet'] },
+          },
+        ],
+        deadlineLocalTime: '16:30',
+      }),
+    ],
+    expectedTools: ['search_nearby_places', 'propose_plan'],
+    clarificationExpected: false,
+    expect(res, trace) {
+      const plan = res?.plan;
+      const dest = stopsOf(res).at(-1);
+      const deadlineEvaluated = plan?.deadlineLocalTime === '16:30' && Number.isFinite(plan?.feasibility?.slackMin);
+      const parkingVerified = dest?.checks?.accessibleParking === 'verified';
+      const quietFlagged = (plan?.unverifiable ?? []).some((u) => u.includes("'quiet'"));
+      // 'quiet' may only be listed as unverifiable; no check field may report it.
+      const { unverifiable: _q, ...claims } = dest?.checks ?? {};
+      const quietNeverVerified = !JSON.stringify(claims).includes('quiet');
+      // The decoy is neither chosen nor offered in the Change dropdown.
+      const decoyAvoided = !JSON.stringify(plan ?? {}).includes("McDonald's");
+      const pass =
+        res?.status === 'awaiting_confirmation' &&
+        deadlineEvaluated &&
+        parkingVerified &&
+        quietFlagged &&
+        quietNeverVerified &&
+        decoyAvoided;
+      return result(
+        pass,
+        `${describe(res, trace.httpStatuses.at(-1))}; deadline evaluated: ${deadlineEvaluated}; ` +
+          `${dest?.label ?? 'no stop'} accessible parking: ${dest?.checks?.accessibleParking ?? 'n/a'}; ` +
+          `unverifiable: ${(plan?.unverifiable ?? []).join(' / ') || 'none'}; fast-food decoy avoided: ${decoyAvoided}`
+      );
+    },
+  },
 ];
 
 // Not run here: off-route detection lives in the browser and is unit-tested on the client.

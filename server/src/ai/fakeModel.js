@@ -1,6 +1,7 @@
 // Test-only model (AI_PROVIDER=fake): deterministic rules on the latest request, emitting the
 // same tool-call sequences as the eval scripts. Used by the e2e suite. Never the default.
 import { AiError } from '../errors.js';
+import { UNVERIFIABLE } from '../planning/constraints.js';
 
 const REQUEST_RE = /^Current local time: (\S+)\nOrigin: .*\nRequest: ([\s\S]*)$/;
 const USER_CHOSE_RE = /^User chose (\S+)$/i;
@@ -38,6 +39,32 @@ export function localTimePlus(nowIso, minutes) {
   const total = (Number(m[1]) * 60 + Number(m[2]) + minutes) % (24 * 60);
   const pad = (n) => String(n).padStart(2, '0');
   return `${pad(Math.floor(total / 60))}:${pad(total % 60)}`;
+}
+
+// 'before 4:30' / 'by 16:30' / 'before 4 pm' -> 'HH:MM'. Bare hours 1-7 are read as afternoon.
+export function parseDeadline(text) {
+  const m = /\b(?:before|by)\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/.exec(text);
+  if (!m) return null;
+  let hour = Number(m[1]);
+  const minute = Number(m[2] ?? 0);
+  if (m[3] === 'pm' && hour < 12) hour += 12;
+  else if (m[3] === 'am' && hour === 12) hour = 0;
+  else if (!m[3] && hour >= 1 && hour <= 7) hour += 12;
+  if (hour > 23 || minute > 59) return null;
+  return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+}
+
+// need / must / make sure about a thing = must, otherwise prefer (same rule as the prompt).
+function levelFor(text, phrase) {
+  return new RegExp(`\\b(need|must|make sure)\\b[^,.;]*${phrase}`).test(text) ? 'must' : 'prefer';
+}
+
+// 'no more than 2 km out of my way' -> 2 km must; a plain 'on the way' -> 3 km prefer (same rule as the prompt).
+export function parseMaxDetour(text) {
+  const m = /\b(?:no more than|at most|within|under)\s+(\d+(?:\.\d+)?)\s*km\b/.exec(text);
+  if (m && /out of (?:my|the) way|detour|off route/.test(text)) return { maxDetourKm: Number(m[1]), maxDetourLevel: 'must' };
+  if (/\bon the way\b/.test(text)) return { maxDetourKm: 3, maxDetourLevel: 'prefer' };
+  return null;
 }
 
 const isError = (r) => Boolean(r?.result && typeof r.result === 'object' && !Array.isArray(r.result) && r.result.error);
@@ -90,6 +117,31 @@ function nextCall({ nowIso, request, calls, results: allResults }) {
         { ref: dest, required: true },
       ],
       deadlineLocalTime: localTimePlus(nowIso, 20),
+    });
+  }
+
+  // Headline brief: 'find a quiet coffee shop with accessible parking and make sure I arrive before 4:30'.
+  if (text.includes('coffee shop') || text.includes('accessible parking')) {
+    if (step === 0) return call('search_nearby_places', { category: 'cafe', nearRef: 'origin' });
+    const cafes = Array.isArray(results[0].result) ? results[0].result : [];
+    const wantsParking = text.includes('accessible parking');
+    // Like a careful model: prefer a candidate whose result already shows the fact. Code re-verifies.
+    const pick = (wantsParking && cafes.find((c) => c.wheelchairParking === true)) || cafes[0];
+    const qualities = UNVERIFIABLE.filter((q) => new RegExp(`\\b${q}\\b`).test(text));
+    const deadlineLocalTime = parseDeadline(text);
+    return call('propose_plan', {
+      stops: [{
+        ref: pick?.ref,
+        category: 'cafe',
+        required: true,
+        constraints: {
+          ...(wantsParking ? { accessibleParking: levelFor(text, 'accessible parking') } : {}),
+          openAtArrival: levelFor(text, 'open'),
+          ...(qualities.length ? { qualities } : {}),
+          ...(parseMaxDetour(text) ?? {}),
+        },
+      }],
+      ...(deadlineLocalTime ? { deadlineLocalTime } : {}),
     });
   }
 

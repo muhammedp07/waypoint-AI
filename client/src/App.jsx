@@ -11,7 +11,7 @@ import {
   saveTrip,
 } from './api.js';
 import { useNavigation } from './nav/useNavigation.js';
-import { planToWaypoints } from './nav/plan.js';
+import { alternativeOptionLabel, placeTypeLabel, planToWaypoints } from './nav/plan.js';
 
 const ST_JOHNS = { lat: 47.5615, lng: -52.7126 };
 const MAX_WAYPOINTS = 10;
@@ -119,6 +119,60 @@ function Spinner() {
         />
       </path>
     </svg>
+  );
+}
+
+const CHECK_TONES = {
+  ok: { background: '#dcfce7', color: '#166534' },
+  bad: { background: '#fee2e2', color: '#991b1b' },
+  unknown: { background: '#f3f4f6', color: '#374151' },
+};
+const PARKING_CHECK = {
+  verified: ['ok', 'verified'],
+  not_available: ['bad', 'not available'],
+  not_verified: ['unknown', 'not verified'],
+};
+
+function CheckBadge({ tone, testId, children }) {
+  return (
+    <span
+      data-testid={testId}
+      style={{ display: 'inline-block', padding: '1px 6px', borderRadius: '10px', fontSize: '0.78rem', ...CHECK_TONES[tone] }}
+    >
+      {children}
+    </span>
+  );
+}
+
+// Facts the server verified at this stop's computed arrival time. Unknown is shown as unknown, never as met.
+function StopChecks({ checks }) {
+  if (!checks) return null;
+  const parking = PARKING_CHECK[checks.accessibleParking];
+  const detourTone = { within: 'ok', over: 'bad' }[checks.detourLimit] ?? 'unknown';
+  const hours = {
+    open: ['ok', `Open at arrival${checks.arrivalAt ? ` (${formatTime(checks.arrivalAt)})` : ''}`],
+    closed: ['bad', 'Closed at arrival'],
+    unknown: ['unknown', 'Hours unknown'],
+  }[checks.openAtArrival];
+  return (
+    <>
+      {(parking || hours || Number.isFinite(checks.detourKm)) && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '2px' }}>
+          {parking && (
+            <CheckBadge tone={parking[0]} testId="stop-parking">♿ Accessible parking: {parking[1]}</CheckBadge>
+          )}
+          {hours && <CheckBadge tone={hours[0]} testId="stop-hours">{hours[1]}</CheckBadge>}
+          {Number.isFinite(checks.detourKm) && (
+            <CheckBadge tone={detourTone} testId="stop-detour">+{checks.detourKm.toFixed(1)} km detour</CheckBadge>
+          )}
+        </div>
+      )}
+      {checks.unverifiable?.length > 0 && (
+        <p className="muted" data-testid="stop-unverifiable" style={{ margin: '2px 0 0', fontSize: '0.78rem' }}>
+          Can&apos;t be verified from map data: {checks.unverifiable.join(', ')}
+        </p>
+      )}
+    </>
   );
 }
 
@@ -662,6 +716,9 @@ export default function App() {
         : aiState.plan
       : null;
 
+  // Unmet 'must' constraints of the plan as proposed (an alternative drops stops, so they may not apply).
+  const constraintConflicts = selectedAltIndex === null ? activePlan?.constraints?.conflicts ?? [] : [];
+
   const locMsg = {
     idle: 'Location not requested yet.',
     requesting: 'Waiting for location permission...',
@@ -777,7 +834,11 @@ export default function App() {
                         {stop.required ? 'required' : 'optional'}
                       </span>
                       {stop.durationMin > 0 ? `${stop.durationMin} min` : 'Destination'}
+                      {placeTypeLabel(stop.primaryType) && (
+                        <span data-testid="stop-type"> · {placeTypeLabel(stop.primaryType)}</span>
+                      )}
                     </div>
+                    <StopChecks checks={stop.checks} />
                     {stop.injectionSuspected && (
                       <div
                         role="note"
@@ -811,8 +872,7 @@ export default function App() {
                           </option>
                           {stop.alternatives.map((alt) => (
                             <option key={alt.ref} value={alt.ref}>
-                              {alt.label}
-                              {alt.openNow === true ? ' (open)' : alt.openNow === false ? ' (closed)' : ''}
+                              {alternativeOptionLabel(alt)}
                             </option>
                           ))}
                         </select>
@@ -822,19 +882,31 @@ export default function App() {
                 ))}
               </ul>
 
+              {selectedAltIndex === null && (activePlan.constraints?.swaps ?? []).map((sw, idx) => (
+                <p key={idx} className="muted" data-testid="constraint-swap" style={{ fontSize: '0.8rem', margin: '6px 0 0' }}>
+                  Swapped {sw.from} → {sw.to} to meet: {sw.reason}
+                </p>
+              ))}
+              {selectedAltIndex === null && (activePlan.constraints?.warnings ?? []).map((warning, idx) => (
+                <p key={idx} data-testid="constraint-warning" style={{ color: '#92400e', fontSize: '0.8rem', margin: '4px 0 0' }}>
+                  ⚠ {warning}
+                </p>
+              ))}
+
               <p className="result">
                 {activePlan.feasibility?.totalMin ?? 0} min total
                 {activePlan.feasibility?.arrivalAt ? ` · Arrives ${formatTime(activePlan.feasibility.arrivalAt)}` : ''}
               </p>
 
-              {activePlan.feasibility?.feasible ? (
+              {activePlan.feasibility?.feasible && (
                 <p className="saved-msg">
                   Arrives {formatTime(activePlan.feasibility.arrivalAt)}
                   {activePlan.feasibility.slackMin !== null
                     ? `, ${activePlan.feasibility.slackMin} min before deadline`
                     : ''}
                 </p>
-              ) : (
+              )}
+              {(!activePlan.feasibility?.feasible || constraintConflicts.length > 0) && (
                 <div
                   data-testid="plan-conflict"
                   style={{
@@ -846,6 +918,9 @@ export default function App() {
                     marginTop: '8px',
                   }}
                 >
+                  {constraintConflicts.map((reason, idx) => (
+                    <p key={`c${idx}`} style={{ margin: '0 0 4px 0' }}>{reason}</p>
+                  ))}
                   {(activePlan.feasibility?.reasons ?? []).map((reason, idx) => (
                     <p key={idx} style={{ margin: '0 0 4px 0' }}>{reason}</p>
                   ))}

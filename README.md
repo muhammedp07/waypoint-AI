@@ -30,7 +30,7 @@ cd client && npm install && npm run dev     # terminal 2, http://localhost:5173
 
 ```
 cd server && npm test               # unit + API tests (stubbed maps, model and DB)
-cd server && npm run eval:offline   # 14 scripted eval cases through the real API; exits 1 on any failure
+cd server && npm run eval:offline   # 15 scripted eval cases through the real API; exits 1 on any failure
 cd server && npm run eval:live      # same cases against Gemini (needs GEMINI_API_KEY; 4 s pause between cases)
 cd client && npm test && npm run build
 cd e2e && npm install && npx playwright install chromium && npm test   # browser journeys; needs `docker compose up -d` (db)
@@ -48,13 +48,17 @@ cd e2e && npm install && npx playwright install chromium && npm test   # browser
 - Idempotent trip saves (`Idempotency-Key` header), per-user authorization on every query
 - Input validation (zod), rate limiting, provider errors mapped to clear 4xx/5xx codes, in-memory places cache
 - AI trip planner (Capability A): Gemini function calling in forced-tool mode with an allow-list; zod-validated arguments; place refs instead of model-supplied coordinates; 1 retry per tool and max 8 steps; deterministic deadline feasibility with alternatives; user confirmation before save; fallback to manual entry on AI failure or timeout.
+- Capability B (partial): must vs prefer constraints for deadline, accessible parking and opening hours at arrival, verified in code; unverifiable qualities (e.g. 'quiet') are flagged, not claimed. The model only extracts intent (prompt `planner.v3`); per-stop arrival times come from the route, a stop that fails a 'must' is swapped for a verified alternative from the same search (route recomputed once) or reported as a conflict, unmet preferences are warnings, and unknown provider data is shown as "not verified".
+- Place type quality: a cafe search asks for `coffee_shop` and `cafe` and drops results whose primary type is fast food, a gas station or a convenience store (kept with a warning only if nothing else is found). Constraint swaps only move to a place of the same kind; if none meets a 'must', the stop is kept and the plan shows a conflict ("No coffee shop nearby has verified accessible parking"). The last stop is always marked required.
+- Along-route ranking (no extra API calls beyond the cached searches): once a destination is known, nearby searches cover the route midpoint and the destination, are merged by place id and ranked by category fit, then straight-line detour, then rating. The Change dropdown lists the top 5 with detour, accessible parking and hours at arrival. `maxDetourKm` ("no more than 2 km out of my way") is a 'must' limit; a plain "on the way" is a 3 km preference.
+- Duplicate geocode results (within 150 m, one name contains the other) are merged before refs are assigned, so one place never triggers a clarification.
 - Server-enforced clarification: generic destinations with multiple matches always ask the user, even if the model tries to guess.
 - Plans are saved only after explicit user confirmation.
 - Live navigation: GPS watch or labeled simulated drive, off-route detection (50 m, 3 consecutive fixes), automatic reroute (max 1 per 20 s), progress-based ETA with periodic provider refresh. Positions stay in the browser and are not stored.
 - Grounding rule: the model may not introduce place names the user never mentioned; the server asks instead.
 - Nearby stops can be swapped among verified alternatives; swaps are recomputed deterministically.
 - Prompt-injection resistance (Capability J): tool allow-list and place refs, sanitized third-party place text, URL-stripped plan notes, redacted logs, a per-user planner rate limit, a least-privilege DB role and data retention. See [docs/SECURITY.md](docs/SECURITY.md).
-- Evaluation and CI: 14 offline/live eval cases with success, tool-call, clarification, latency and token metrics ([docs/TEST_CASES.md](docs/TEST_CASES.md)); planner events record tokens and prompt version; `GET /api/eval/summary` reports per-user success rate, p50/p95 latency and top error codes; GitHub Actions runs tests and the offline eval on every push.
+- Evaluation and CI: 15 offline/live eval cases with success, tool-call, clarification, latency and token metrics ([docs/TEST_CASES.md](docs/TEST_CASES.md)); planner events record tokens and prompt version; `GET /api/eval/summary` reports per-user success rate, p50/p95 latency and top error codes; GitHub Actions runs tests and the offline eval on every push.
 - Agent trace panel: shows each model call, tool call, guard and deterministic step with timings (redacted). The server builds the trace from names, error codes, counts, distances and timings only; it never contains user text, tool arguments, coordinates or third-party place text.
 
 ### Simulated and demo switches (all off by default)

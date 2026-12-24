@@ -10,7 +10,7 @@ process.env.ORS_API_KEY ??= 'test-key';
 const { sanitizeUntrusted, REMOVED_TEXT } = await import('../src/security/untrusted.js');
 const { redact } = await import('../src/security/redact.js');
 const { buildToolRegistry } = await import('../src/ai/tools.js');
-const prompt = await import('../src/ai/prompts/planner.v1.js');
+const prompt = await import('../src/ai/prompts/planner.v3.js');
 const { createPlanner } = await import('../src/ai/planner.js');
 const { createApp } = await import('../src/app.js');
 
