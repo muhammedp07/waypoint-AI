@@ -10,7 +10,15 @@ import {
   tokens,
 } from '../planning/ambiguity.js';
 import { redact } from '../security/redact.js';
-import { createTrace, errorSummary, feasibilitySummary, routeSummary, safeCode, safeName } from './trace.js';
+import { createTrace, errorSummary, feasibilitySummary, routeSummary, safeCode, safeLabel, safeName } from './trace.js';
+import {
+  annotateStops,
+  checkStop,
+  CONSTRAINT_LABELS,
+  failingMusts,
+  normalizeConstraints,
+  stopArrivalTimes,
+} from '../planning/constraints.js';
 
 const RETRY_DELAY_MS = 300;
 
@@ -82,6 +90,10 @@ function createContext(
       untrustedDescription: place.untrustedDescription ?? null,
       injectionSuspected: Boolean(place.injectionSuspected),
       ...(place.demoInjected ? { demoInjected: true } : {}),
+      // Provider facts for constraint checks (null = unknown).
+      wheelchairParking: typeof place.wheelchairParking === 'boolean' ? place.wheelchairParking : null,
+      openingPeriods: Array.isArray(place.openingPeriods) ? place.openingPeriods : null,
+      utcOffsetMinutes: Number.isFinite(place.utcOffsetMinutes) ? place.utcOffsetMinutes : null,
     });
     return ref;
   }
@@ -197,6 +209,72 @@ function clarificationOptionRefs(modelRefs, ctx, userText) {
   }
   const added = verifiedPlaces.some((p) => !modelKeys.has(placeKey(p)));
   return { refs: refs.slice(0, 4), added };
+}
+
+function nearbyCallFor(ctx, ref) {
+  return ctx.nearbyCalls.find((c) => c.items.some((item) => item.ref === ref));
+}
+
+// A plan stop built only from a verified place; other nearby results become swap alternatives.
+function buildStop(ctx, place, { category, required, durationMin, constraints }) {
+  const nearbyCall = nearbyCallFor(ctx, place.ref);
+  const matchedNearby = nearbyCall?.items.find((item) => item.ref === place.ref);
+  const stopAlternatives = nearbyCall
+    ? nearbyCall.items
+        .filter((item) => item.ref !== place.ref)
+        .slice(0, 3)
+        .map(({ ref, label, address, openNow }) => ({
+          ref,
+          label,
+          address: address ?? null,
+          openNow: openNow ?? null,
+        }))
+    : undefined;
+  return {
+    ref: place.ref,
+    label: place.label,
+    address: place.address,
+    lat: place.lat,
+    lon: place.lon,
+    providerPlaceId: place.providerPlaceId ?? null,
+    category,
+    required,
+    durationMin,
+    constraints,
+    injectionSuspected: Boolean(place.injectionSuspected),
+    ...(place.demoInjected ? { demoInjected: true } : {}),
+    ...(nearbyCall ? { openNow: matchedNearby?.openNow ?? null, alternatives: stopAlternatives } : {}),
+  };
+}
+
+// A stop that does not verifiably meet a 'must' constraint is swapped for the first result of the
+// same nearby search that does (checked at the original arrival time; re-checked after re-routing).
+function enforceMustConstraints(stops, arrivals, ctx) {
+  const used = new Set(stops.map((s) => s.ref));
+  const swaps = [];
+  const out = stops.map((stop, i) => {
+    const failing = failingMusts(checkStop(ctx.places.get(stop.ref) ?? stop, stop.constraints, arrivals[i]));
+    if (failing.length === 0) return stop;
+    const replacement = (nearbyCallFor(ctx, stop.ref)?.items ?? [])
+      .map((item) => ctx.places.get(item.ref))
+      .filter((p) => p && !used.has(p.ref))
+      .find((p) => failingMusts(checkStop(p, stop.constraints, arrivals[i])).length === 0);
+    if (!replacement) return stop;
+    used.add(replacement.ref);
+    swaps.push({
+      stopIndex: i,
+      from: stop.label,
+      to: replacement.label,
+      reason: failing.map((e) => CONSTRAINT_LABELS[e.constraint]).join(', '),
+    });
+    return buildStop(ctx, replacement, {
+      category: stop.category,
+      required: stop.required,
+      durationMin: stop.durationMin,
+      constraints: stop.constraints,
+    });
+  });
+  return { stops: out, swaps };
 }
 
 // One retry on provider errors. `stats.retries` counts it for the trace.
@@ -478,36 +556,15 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
           }
 
           const lastIdx = rawStops.length - 1;
-          const resolvedStops = rawStops.map((s, idx) => {
+          let resolvedStops = rawStops.map((s, idx) => {
             const place = ctx.places.get(s.ref);
             const category = s.category ?? place.category ?? null;
-            const nearbyCall = ctx.nearbyCalls.find((c) => c.items.some((item) => item.ref === s.ref));
-            const matchedNearby = nearbyCall?.items.find((item) => item.ref === s.ref);
-            const stopAlternatives = nearbyCall
-              ? nearbyCall.items
-                  .filter((item) => item.ref !== s.ref)
-                  .slice(0, 3)
-                  .map(({ ref, label, address, openNow }) => ({
-                    ref,
-                    label,
-                    address: address ?? null,
-                    openNow: openNow ?? null,
-                  }))
-              : undefined;
-            return {
-              ref: place.ref,
-              label: place.label,
-              address: place.address,
-              lat: place.lat,
-              lon: place.lon,
-              providerPlaceId: place.providerPlaceId ?? null,
+            return buildStop(ctx, place, {
               category,
               required: s.required,
               durationMin: idx === lastIdx ? 0 : getStopDurationMin(category),
-              injectionSuspected: Boolean(place.injectionSuspected),
-              ...(place.demoInjected ? { demoInjected: true } : {}),
-              ...(nearbyCall ? { openNow: matchedNearby?.openNow ?? null, alternatives: stopAlternatives } : {}),
-            };
+              constraints: normalizeConstraints(s.constraints),
+            });
           });
 
           const computeRouteTool = tools.get('compute_route');
@@ -541,6 +598,46 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
           }
 
           const now = new Date(clientNowIso);
+
+          // Must constraints, verified in code at each stop's computed arrival time.
+          const enforced = enforceMustConstraints(resolvedStops, stopArrivalTimes(route, resolvedStops, now), ctx);
+          let swaps = [];
+          if (enforced.swaps.length > 0) {
+            for (const sw of enforced.swaps) {
+              trace.add({
+                kind: 'deterministic', name: 'constraints', ok: true, ms: 0,
+                summary: `constraint: swapped ${safeLabel(sw.from)} -> ${safeLabel(sw.to)} (${sw.reason})`,
+              });
+            }
+            const rerouteStats = {};
+            const rerouteT0 = Date.now();
+            try {
+              route = await runWithRetry(
+                () => computeRouteTool.run({ refs: ['origin', ...enforced.stops.map((s) => s.ref)] }, ctx),
+                rerouteStats
+              );
+              resolvedStops = enforced.stops;
+              swaps = enforced.swaps;
+              trace.add({
+                kind: 'tool', name: 'compute_route', ok: true, retries: rerouteStats.retries,
+                ms: Date.now() - rerouteT0, summary: routeSummary(route),
+              });
+            } catch (err) {
+              // Keep the original stops and route; the unmet constraint is reported as a conflict below.
+              logError(err);
+              const code = err instanceof ProviderError ? err.code : 'PROVIDER_ERROR';
+              trace.add({
+                kind: 'tool', name: 'compute_route', ok: false, errorCode: code, retries: rerouteStats.retries,
+                ms: Date.now() - rerouteT0, summary: errorSummary(err, code),
+              });
+            }
+          }
+          const checked = annotateStops(resolvedStops, { route, now, places: ctx.places });
+          resolvedStops = checked.stops;
+          for (const reason of checked.conflicts) {
+            trace.add({ kind: 'deterministic', name: 'constraints', ok: false, ms: 0, summary: `constraint not met: ${safeLabel(reason, 80)}` });
+          }
+
           const deadline = deadlineLocalTime
             ? deadlineFromLocal(deadlineLocalTime, clientNowIso)
             : null;
@@ -571,6 +668,11 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
               logError(err);
               altOptions = [];
             }
+            // Dropping a stop changes arrival times, so each alternative gets its own checks.
+            altOptions = altOptions.map((alt) => ({
+              ...alt,
+              stops: annotateStops(alt.stops, { route: alt.route, now, places: ctx.places }).stops,
+            }));
             const feasibleCount = altOptions.filter((a) => a.feasible).length;
             trace.add({
               kind: 'deterministic', name: 'alternatives', ok: true, ms: Date.now() - altT0,
@@ -583,6 +685,10 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
             route,
             feasibility,
             alternatives: altOptions,
+            // Constraint results: swaps made in code, unmet musts (conflict), unmet preferences (warnings).
+            constraints: { swaps, conflicts: checked.conflicts, warnings: checked.warnings },
+            conflict: checked.conflicts.length > 0,
+            unverifiable: checked.unverifiable,
             ...(deadlineLocalTime ? { deadlineLocalTime } : {}),
             ...(notes !== undefined ? { notes } : {}),
             ...(Array.from(ctx.places.values()).some((p) => p.demoInjected) ? { demoInjected: true } : {}),

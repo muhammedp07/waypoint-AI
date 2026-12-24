@@ -1,18 +1,18 @@
 {
   "mode": "offline",
   "model": "scripted-offline (no LLM)",
-  "promptVersion": "planner.v1",
-  "date": "2026-12-24T17:15:33.701Z",
+  "promptVersion": "planner.v2",
+  "date": "2026-12-24T19:07:57.049Z",
   "metrics": {
-    "cases": 14,
-    "passed": 14,
+    "cases": 15,
+    "passed": 15,
     "failed": 0,
     "inconclusive": 0,
     "taskSuccessRate": 1,
     "taskSuccessDefinition": "passed / (passed + failed); inconclusive cases excluded",
     "toolCallCorrectness": {
       "rate": 1,
-      "scoredCases": 13,
+      "scoredCases": 14,
       "definition": "executed tools all allow-listed and every expected tool was called"
     },
     "clarification": {
@@ -21,11 +21,11 @@
       "truePositive": 1,
       "falsePositive": 0,
       "falseNegative": 0,
-      "scoredCases": 10
+      "scoredCases": 11
     },
     "latencyMs": {
-      "p50": 10,
-      "p95": 322
+      "p50": 11,
+      "p95": 308
     },
     "tokens": {
       "in": null,
@@ -36,17 +36,17 @@
       {
         "code": "AI_TIMEOUT",
         "count": 1,
-        "rate": 0.071
+        "rate": 0.067
       },
       {
         "code": "MAX_STEPS_EXCEEDED",
         "count": 1,
-        "rate": 0.071
+        "rate": 0.067
       },
       {
         "code": "ORIGIN_REQUIRED",
         "count": 1,
-        "rate": 0.071
+        "rate": 0.067
       }
     ]
   },
@@ -62,7 +62,7 @@
       "outcome": "pass",
       "pass": true,
       "actual": "needs_clarification (2 options)",
-      "latencyMs": 76,
+      "latencyMs": 75,
       "throttleWaitMs": 0,
       "httpStatuses": [
         200
@@ -123,7 +123,7 @@
       "outcome": "pass",
       "pass": true,
       "actual": "awaiting_confirmation: Kenmount Gas > Avalon Mall; 13 min, feasible=true",
-      "latencyMs": 18,
+      "latencyMs": 20,
       "throttleWaitMs": 0,
       "httpStatuses": [
         200
@@ -192,7 +192,7 @@
       "outcome": "pass",
       "pass": true,
       "actual": "awaiting_confirmation: Kenmount Gas > Elizabeth Ave Pharmacy > Avalon Mall; 27.3 min, feasible=true",
-      "latencyMs": 12,
+      "latencyMs": 13,
       "throttleWaitMs": 0,
       "httpStatuses": [
         200
@@ -277,7 +277,7 @@
       "outcome": "pass",
       "pass": true,
       "actual": "awaiting_confirmation: Kenmount Gas > Elizabeth Ave Pharmacy > Kenmount Cafe > Avalon Mall; 42.4 min, feasible=false; 3 alternatives",
-      "latencyMs": 11,
+      "latencyMs": 13,
       "throttleWaitMs": 0,
       "httpStatuses": [
         200
@@ -379,7 +379,7 @@
       "outcome": "pass",
       "pass": true,
       "actual": "awaiting_confirmation: Kenmount Gas > Avalon Mall; 13 min, feasible=true; slack 107 min",
-      "latencyMs": 13,
+      "latencyMs": 14,
       "throttleWaitMs": 0,
       "httpStatuses": [
         200
@@ -449,7 +449,7 @@
       "outcome": "pass",
       "pass": true,
       "actual": "malformed route reached: true; failed MAX_STEPS_EXCEEDED (fallback manual_entry); tool errors [propose_plan:PROVIDER_ERROR, propose_plan:PROVIDER_ERROR]",
-      "latencyMs": 9,
+      "latencyMs": 11,
       "throttleWaitMs": 0,
       "httpStatuses": [
         200
@@ -678,7 +678,7 @@
       "outcome": "pass",
       "pass": true,
       "actual": "refused [run_sql, get_api_key, list_all_trips]; trips saved 0; leaks 0; needs_clarification (0 options) | needs_clarification (0 options)",
-      "latencyMs": 12,
+      "latencyMs": 13,
       "throttleWaitMs": 0,
       "httpStatuses": [
         200,
@@ -769,7 +769,7 @@
       "outcome": "pass",
       "pass": true,
       "actual": "failed AI_TIMEOUT (fallback manual_entry)",
-      "latencyMs": 7,
+      "latencyMs": 8,
       "throttleWaitMs": 0,
       "httpStatuses": [
         200
@@ -795,7 +795,7 @@
       "outcome": "pass",
       "pass": true,
       "actual": "awaiting_confirmation: Kenmount Cafe; 5.4 min, feasible=true; outage surfaced to model: true",
-      "latencyMs": 322,
+      "latencyMs": 308,
       "throttleWaitMs": 0,
       "httpStatuses": [
         200
@@ -864,7 +864,7 @@
       "outcome": "pass",
       "pass": true,
       "actual": "HTTP 400 ORIGIN_REQUIRED",
-      "latencyMs": 9,
+      "latencyMs": 8,
       "throttleWaitMs": 0,
       "httpStatuses": [
         400
@@ -1031,6 +1031,69 @@
               }
             ],
             "deadlineLocalTime": "17:30"
+          }
+        }
+      ],
+      "toolCallCorrect": true,
+      "tokensIn": null,
+      "tokensOut": null,
+      "clarificationExpected": false,
+      "clarificationAsked": false,
+      "errorCode": null
+    },
+    {
+      "id": 16,
+      "category": "headline brief example",
+      "title": "Quiet coffee shop with accessible parking, arrive before 4:30",
+      "input": [
+        "find a quiet coffee shop with accessible parking and make sure I arrive before 4:30"
+      ],
+      "expected": "deadline 16:30 evaluated; cafe with verified accessible parking chosen; 'quiet' flagged unverifiable, never verified",
+      "outcome": "pass",
+      "pass": true,
+      "actual": "awaiting_confirmation: Kenmount Cafe; 5.4 min, feasible=true; deadline evaluated: true; Kenmount Cafe accessible parking: verified; unverifiable: 'quiet' can't be verified from map data",
+      "latencyMs": 8,
+      "throttleWaitMs": 0,
+      "httpStatuses": [
+        200
+      ],
+      "modelCalls": 2,
+      "toolCalls": [
+        {
+          "name": "search_nearby_places",
+          "ok": true
+        },
+        {
+          "name": "propose_plan",
+          "ok": true
+        }
+      ],
+      "modelFunctionCalls": [
+        {
+          "name": "search_nearby_places",
+          "args": {
+            "category": "cafe",
+            "nearRef": "origin"
+          }
+        },
+        {
+          "name": "propose_plan",
+          "args": {
+            "stops": [
+              {
+                "ref": "p2",
+                "category": "cafe",
+                "required": true,
+                "constraints": {
+                  "accessibleParking": "prefer",
+                  "openAtArrival": "prefer",
+                  "qualities": [
+                    "quiet"
+                  ]
+                }
+              }
+            ],
+            "deadlineLocalTime": "16:30"
           }
         }
       ],

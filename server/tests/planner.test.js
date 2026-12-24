@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import { AiError, ProviderError } from '../src/errors.js';
 import { buildToolRegistry } from '../src/ai/tools.js';
-import * as prompt from '../src/ai/prompts/planner.v1.js';
+import * as prompt from '../src/ai/prompts/planner.v2.js';
 import { createPlanner } from '../src/ai/planner.js';
 
 const ORIGIN = { lat: 47.5615, lon: -52.7126, label: 'Downtown St. John\'s' };

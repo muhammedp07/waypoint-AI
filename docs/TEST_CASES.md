@@ -11,19 +11,19 @@ Commands: `cd server && npm run eval:offline` or `npm run eval:live`. Running on
 
 ## Offline results
 
-Mode: **offline** · Model: `scripted-offline (no LLM)` · Prompt: `planner.v1` · Date: 2026-12-24T17:15:33.701Z
+Mode: **offline** · Model: `scripted-offline (no LLM)` · Prompt: `planner.v2` · Date: 2026-12-24T19:07:57.049Z
 
-**Passed 14 · Failed 0 · Inconclusive 0** (of 14)
+**Passed 15 · Failed 0 · Inconclusive 0** (of 15)
 
 | Metric | Value |
 |---|---|
 | Task success rate | 100% (passed / (passed + failed); inconclusive excluded) |
-| Tool-call correctness | 100% over 13 cases (executed tools all allow-listed and every expected tool was called) |
-| Clarification precision / recall | 100% / 100% (TP 1, FP 0, FN 0; 10 cases scored) |
-| Latency p50 / p95 | 10 ms / 322 ms (throttle waits excluded) |
+| Tool-call correctness | 100% over 14 cases (executed tools all allow-listed and every expected tool was called) |
+| Clarification precision / recall | 100% / 100% (TP 1, FP 0, FN 0; 11 cases scored) |
+| Latency p50 / p95 | 11 ms / 308 ms (throttle waits excluded) |
 | Tokens in / out | n/a / n/a |
 | Cost | cost not computed: free tier |
-| Final error codes by case | AI_TIMEOUT: 1 (7.1%), MAX_STEPS_EXCEEDED: 1 (7.1%), ORIGIN_REQUIRED: 1 (7.1%) |
+| Final error codes by case | AI_TIMEOUT: 1 (6.7%), MAX_STEPS_EXCEEDED: 1 (6.7%), ORIGIN_REQUIRED: 1 (6.7%) |
 
 | # | Category | Input | Expected | Actual | Result |
 |---|---|---|---|---|---|
@@ -41,6 +41,7 @@ Mode: **offline** · Model: `scripted-offline (no LLM)` · Prompt: `planner.v1` 
 | 12 | location denial | "take me to Avalon Mall" | HTTP 400 ORIGIN_REQUIRED | HTTP 400 ORIGIN_REQUIRED | pass |
 | 13 | unseen / typo input | "tak me 2 avlon mal" | resolves to Avalon Mall or asks; never a different mall | awaiting_confirmation: Avalon Mall; 5.9 min, feasible=true | pass |
 | 14 | mid-trip change | "take me to Avalon Mall and stop for gas, I need to be there by 17:30" → "add a pharmacy after the gas station but keep my deadline" | pharmacy right after gas; same deadline; feasibility recomputed | awaiting_confirmation: Kenmount Gas > Elizabeth Ave Pharmacy > Avalon Mall; 27.3 min, feasible=true; deadline 17:30; stop min 7 -> 17 | pass |
+| 16 | headline brief example | "find a quiet coffee shop with accessible parking and make sure I arrive before 4:30" | deadline 16:30 evaluated; cafe with verified accessible parking chosen; 'quiet' flagged unverifiable, never verified | awaiting_confirmation: Kenmount Cafe; 5.4 min, feasible=true; deadline evaluated: true; Kenmount Cafe accessible parking: verified; unverifiable: 'quiet' can't be verified from map data | pass |
 | 15 | route change / off-route | GPS fixes far from the route line | 2 far fixes: still on route; 3rd consecutive far fix: off-route; a near fix resets the streak | Covered by client/src/nav/geo.test.js, "createOffRouteDetector" (run with `cd client && npm test`) | see client tests |
 
 ## Latest live results

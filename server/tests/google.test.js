@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 process.env.DATABASE_URL ??= 'postgres://x:x@localhost:5432/x';
 process.env.GOOGLE_MAPS_API_KEY ??= 'test-google-key';
 
-const { route } = await import('../src/providers/maps/google.js');
+const { route, searchNearby } = await import('../src/providers/maps/google.js');
 const { ProviderError } = await import('../src/errors.js');
 
 const SAMPLE_POLYLINE = '_p~iF~ps|U_ulLnnqC_mqNvxq`@';
@@ -162,6 +162,40 @@ test('route throws PROVIDER_MALFORMED when required fields are missing', async (
           return true;
         }
       );
+    }
+  );
+});
+
+test('searchNearby requests opening hours and returns periods, offset and accessible parking (true/false/unknown)', async () => {
+  let fieldMask;
+  const periods = [{ open: { day: 1, hour: 8, minute: 0 }, close: { day: 1, hour: 18, minute: 0 } }];
+  await withStubbedFetch(
+    async (_url, init) => {
+      fieldMask = init.headers['X-Goog-FieldMask'];
+      return jsonResponse({
+        places: [
+          {
+            id: 'a', displayName: { text: 'A' }, location: { latitude: 47.5, longitude: -52.7 },
+            accessibilityOptions: { wheelchairAccessibleParking: true },
+            regularOpeningHours: { periods }, utcOffsetMinutes: -210,
+          },
+          {
+            id: 'b', displayName: { text: 'B' }, location: { latitude: 47.6, longitude: -52.8 },
+            accessibilityOptions: { wheelchairAccessibleParking: false },
+          },
+          { id: 'c', displayName: { text: 'C' }, location: { latitude: 47.7, longitude: -52.9 } },
+        ],
+      });
+    },
+    async () => {
+      const places = await searchNearby({ lat: 47.5, lon: -52.7 }, { includedTypes: ['cafe'] });
+      assert.ok(fieldMask.includes('places.regularOpeningHours'));
+      assert.ok(fieldMask.includes('places.utcOffsetMinutes'));
+      assert.deepEqual(places.map((p) => p.wheelchairParking), [true, false, undefined]);
+      assert.deepEqual(places[0].openingPeriods, periods);
+      assert.equal(places[0].utcOffsetMinutes, -210);
+      assert.equal(places[2].openingPeriods, null);
+      assert.equal(places[2].utcOffsetMinutes, null);
     }
   );
 });

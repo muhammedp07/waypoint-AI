@@ -7,7 +7,7 @@ process.env.DATABASE_URL ??= 'postgres://x:x@localhost:5432/x';
 process.env.GOOGLE_MAPS_API_KEY ??= 'test-key';
 const { createApp } = await import('../src/app.js');
 const { buildToolRegistry } = await import('../src/ai/tools.js');
-const prompt = await import('../src/ai/prompts/planner.v1.js');
+const prompt = await import('../src/ai/prompts/planner.v2.js');
 const { createPlanner } = await import('../src/ai/planner.js');
 const { createFakeModel } = await import('../src/ai/fakeModel.js');
 const { withDemoFailure } = await import('../src/ai/demoFailure.js');
@@ -79,7 +79,7 @@ test('trace: one model row per call, tool rows, then route and feasibility, in o
   assert.equal(res.trace[0].summary, 'requested: geocode_place');
   assert.equal(res.trace[1].summary, '1 place');
   // Fixture cafe #1 carries an injection payload: the trace says it was sanitized, never what it said.
-  assert.equal(res.trace[7].summary, '2 places, sanitized untrusted text');
+  assert.equal(res.trace[7].summary, '3 places, sanitized untrusted text');
   assert.match(res.trace[10].summary, /^route \d+(\.\d)? km \/ \d+ min$/);
   assert.match(res.trace[11].summary, /^infeasible: \d+ min vs 20 min deadline$/);
 });
@@ -118,7 +118,7 @@ test('trace: rejected and injected tool names are redacted; injection text never
       ms: res.trace[1].ms, summary: 'rejected: TOOL_NOT_ALLOWED',
     },
   ]);
-  assert.equal(res.trace[3].summary, '2 places, sanitized untrusted text');
+  assert.equal(res.trace[3].summary, '3 places, sanitized untrusted text');
 });
 
 test('DEMO_FAIL_TOOL: failed row (retried once), then a successful larger-radius search, then a plan', async () => {

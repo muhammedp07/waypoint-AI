@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { sanitizeUntrusted, stripUrls } from '../security/untrusted.js';
+import { dedupePlaces } from '../planning/dedupe.js';
 
 export const PLACE_CATEGORIES = [
   'gas_station',
@@ -23,6 +24,12 @@ export const STOP_DURATION_MIN = {
 export function getStopDurationMin(category) {
   if (!category) return 0;
   return STOP_DURATION_MIN[category] ?? STOP_DURATION_MIN.other;
+}
+
+// true / false, or null when the provider does not say. Null is never read as available.
+function wheelchairParkingOf(p) {
+  const value = p.wheelchairParking ?? p.accessibilityOptions?.wheelchairAccessibleParking;
+  return typeof value === 'boolean' ? value : null;
 }
 
 function round1(value) {
@@ -71,7 +78,8 @@ export function buildToolRegistry({ maps }) {
     terminal: false,
     async run(args, ctx) {
       const results = await maps.geocode(args.query, ctx.origin);
-      const places = (results ?? []).map((p) => {
+      // Merge duplicates first, so refs and the ambiguity guard see each place once.
+      const places = dedupePlaces(results ?? []).map((p) => {
         const ref = ctx.addPlace({
           label: p.label ?? p.address ?? 'Unknown',
           address: p.address ?? p.formattedAddress ?? p.label ?? null,
@@ -149,6 +157,9 @@ export function buildToolRegistry({ maps }) {
           category: args.category,
           untrustedDescription: desc.text,
           injectionSuspected: desc.injectionSuspected,
+          wheelchairParking: wheelchairParkingOf(p),
+          openingPeriods: Array.isArray(p.openingPeriods) ? p.openingPeriods : null,
+          utcOffsetMinutes: Number.isFinite(p.utcOffsetMinutes) ? p.utcOffsetMinutes : null,
           ...(p.demoInjected ? { demoInjected: true } : {}),
         });
         const stored = ctx.places.get(ref);
@@ -158,8 +169,7 @@ export function buildToolRegistry({ maps }) {
           address: stored.address,
           openNow: p.openNow ?? null,
           rating: p.rating ?? null,
-          wheelchairParking:
-            p.wheelchairParking ?? p.accessibilityOptions?.wheelchairAccessibleParking ?? null,
+          wheelchairParking: stored.wheelchairParking,
           untrustedDescription: stored.untrustedDescription,
           injectionSuspected: stored.injectionSuspected,
         };
@@ -279,6 +289,27 @@ export function buildToolRegistry({ maps }) {
                 ref: { type: 'string', description: 'Place ref.' },
                 category: { type: 'string', description: 'Optional stop category.' },
                 required: { type: 'boolean', description: 'True if user said must/need.' },
+                constraints: {
+                  type: 'object',
+                  description: 'What the user asked of this stop. Verified in code; never assume it is met.',
+                  properties: {
+                    accessibleParking: {
+                      type: 'string',
+                      enum: ['must', 'prefer'],
+                      description: 'User asked for accessible (wheelchair) parking. must = need/must/make sure.',
+                    },
+                    openAtArrival: {
+                      type: 'string',
+                      enum: ['must', 'prefer'],
+                      description: 'Place must be open when the user arrives. Default prefer.',
+                    },
+                    qualities: {
+                      type: 'array',
+                      items: { type: 'string' },
+                      description: 'Other qualities the user asked for, one word each (e.g. quiet).',
+                    },
+                  },
+                },
               },
               required: ['ref', 'required'],
             },
@@ -303,6 +334,13 @@ export function buildToolRegistry({ maps }) {
             ref: z.string().min(1),
             category: z.string().optional(),
             required: z.boolean(),
+            constraints: z
+              .object({
+                accessibleParking: z.enum(['must', 'prefer']).optional(),
+                openAtArrival: z.enum(['must', 'prefer']).default('prefer'),
+                qualities: z.array(z.string().trim().min(1).max(30)).max(5).optional(),
+              })
+              .optional(),
           })
         )
         .min(1)

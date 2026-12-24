@@ -9,7 +9,7 @@ process.env.GOOGLE_MAPS_API_KEY ??= 'test-key';
 const { createApp } = await import('../src/app.js');
 const { percentile, summarizeEvents } = await import('../src/observability/stats.js');
 const { buildToolRegistry } = await import('../src/ai/tools.js');
-const prompt = await import('../src/ai/prompts/planner.v1.js');
+const prompt = await import('../src/ai/prompts/planner.v2.js');
 const { createPlanner } = await import('../src/ai/planner.js');
 
 const ORIGIN = { lat: 47.5615, lon: -52.7126, label: 'Downtown' };

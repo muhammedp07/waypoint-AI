@@ -17,9 +17,10 @@ import { createFakeModel } from './ai/fakeModel.js';
 import { withDemoFailure } from './ai/demoFailure.js';
 import { createTrace, feasibilitySummary, routeSummary } from './ai/trace.js';
 import { buildToolRegistry } from './ai/tools.js';
-import * as plannerPromptV1 from './ai/prompts/planner.v1.js';
+import * as plannerPrompt from './ai/prompts/planner.v2.js';
 import { createPlanner } from './ai/planner.js';
 import { deadlineFromLocal, evaluatePlan } from './planning/feasibility.js';
+import { annotateStops } from './planning/constraints.js';
 import { redact } from './security/redact.js';
 
 const latLon = z.object({
@@ -139,7 +140,7 @@ function createDefaultPlanner(mapsProvider) {
   return createPlanner({
     model,
     tools,
-    prompt: plannerPromptV1,
+    prompt: plannerPrompt,
     maxSteps: config.AI_MAX_STEPS,
     logEvent: (evt) => {
       defaultEventsRepo.insertEvalEvent(evt).catch(() => {});
@@ -399,13 +400,22 @@ export function createApp({
       );
     }
 
-    const feasibility = evaluatePlan({ route, stops: updatedStops, now, deadline });
+    // The user's swap is not overridden, but its constraint checks are recomputed honestly.
+    const checked = annotateStops(updatedStops, { route, now, places: placeByRef });
+    const feasibility = evaluatePlan({ route, stops: checked.stops, now, deadline });
     trace.add({ kind: 'deterministic', name: 'feasibility', ok: true, ms: 0, summary: feasibilitySummary(feasibility) });
     const updatedPlan = {
       ...pending.plan,
-      stops: updatedStops,
+      stops: checked.stops,
       route,
       feasibility,
+      constraints: {
+        swaps: pending.plan.constraints?.swaps ?? [],
+        conflicts: checked.conflicts,
+        warnings: checked.warnings,
+      },
+      conflict: checked.conflicts.length > 0,
+      unverifiable: checked.unverifiable,
     };
 
     pendingStore.set(planId, {
