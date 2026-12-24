@@ -14,11 +14,13 @@ import { createTrace, errorSummary, feasibilitySummary, routeSummary, safeCode, 
 import {
   annotateStops,
   checkStop,
-  CONSTRAINT_LABELS,
+  constraintLabel,
   failingMusts,
   normalizeConstraints,
   stopArrivalTimes,
+  stopDetourM,
 } from '../planning/constraints.js';
+import { fitsCategory, rankPlaces } from '../planning/placeTypes.js';
 
 const RETRY_DELAY_MS = 300;
 
@@ -72,6 +74,7 @@ function createContext(
   const nearbyCalls = initialNearbyCalls.map((c) => ({
     category: c.category,
     nearRef: c.nearRef,
+    ...(c.warning ? { warning: c.warning } : {}),
     items: Array.isArray(c.items) ? c.items.map((item) => ({ ...item })) : [],
   }));
   const userChosenRefs = new Set(initialUserChosenRefs);
@@ -94,6 +97,9 @@ function createContext(
       wheelchairParking: typeof place.wheelchairParking === 'boolean' ? place.wheelchairParking : null,
       openingPeriods: Array.isArray(place.openingPeriods) ? place.openingPeriods : null,
       utcOffsetMinutes: Number.isFinite(place.utcOffsetMinutes) ? place.utcOffsetMinutes : null,
+      // Provider type and rating, for same-kind swaps and ranking.
+      primaryType: typeof place.primaryType === 'string' ? place.primaryType : null,
+      rating: Number.isFinite(place.rating) ? place.rating : null,
     });
     return ref;
   }
@@ -117,6 +123,7 @@ function buildState(contents, ctx) {
     nearbyCalls: ctx.nearbyCalls.map((c) => ({
       category: c.category,
       nearRef: c.nearRef,
+      ...(c.warning ? { warning: c.warning } : {}),
       items: c.items.map((item) => ({ ...item })),
     })),
     userChosenRefs: Array.from(ctx.userChosenRefs),
@@ -215,14 +222,14 @@ function nearbyCallFor(ctx, ref) {
   return ctx.nearbyCalls.find((c) => c.items.some((item) => item.ref === ref));
 }
 
-// A plan stop built only from a verified place; other nearby results become swap alternatives.
+// A plan stop built only from a verified place; other nearby results become swap alternatives
+// (filtered, ranked and cut to the top 5 by annotateStops once arrival times are known).
 function buildStop(ctx, place, { category, required, durationMin, constraints }) {
   const nearbyCall = nearbyCallFor(ctx, place.ref);
   const matchedNearby = nearbyCall?.items.find((item) => item.ref === place.ref);
   const stopAlternatives = nearbyCall
     ? nearbyCall.items
         .filter((item) => item.ref !== place.ref)
-        .slice(0, 3)
         .map(({ ref, label, address, openNow }) => ({
           ref,
           label,
@@ -237,6 +244,7 @@ function buildStop(ctx, place, { category, required, durationMin, constraints })
     lat: place.lat,
     lon: place.lon,
     providerPlaceId: place.providerPlaceId ?? null,
+    primaryType: place.primaryType ?? null,
     category,
     required,
     durationMin,
@@ -244,30 +252,50 @@ function buildStop(ctx, place, { category, required, durationMin, constraints })
     injectionSuspected: Boolean(place.injectionSuspected),
     ...(place.demoInjected ? { demoInjected: true } : {}),
     ...(nearbyCall ? { openNow: matchedNearby?.openNow ?? null, alternatives: stopAlternatives } : {}),
+    ...(nearbyCall?.warning ? { typeWarning: nearbyCall.warning } : {}),
   };
 }
 
-// A stop that does not verifiably meet a 'must' constraint is swapped for the first result of the
-// same nearby search that does (checked at the original arrival time; re-checked after re-routing).
+// A stop that does not verifiably meet a 'must' constraint is swapped for the best-ranked result of
+// the same nearby search that does (checked at the original arrival time; re-checked after re-routing).
+// Only places of the same kind qualify: if none meets the constraint the stop is kept and the plan
+// reports a conflict, rather than sending a coffee run to a fast-food counter.
 function enforceMustConstraints(stops, arrivals, ctx) {
   const used = new Set(stops.map((s) => s.ref));
+  const lastIdx = stops.length - 1;
+  const destination = stops[lastIdx];
   const swaps = [];
   const out = stops.map((stop, i) => {
-    const failing = failingMusts(checkStop(ctx.places.get(stop.ref) ?? stop, stop.constraints, arrivals[i]));
+    const isDestination = i === lastIdx;
+    const checkAt = (p) =>
+      failingMusts(
+        checkStop(p, stop.constraints, arrivals[i], {
+          isDestination,
+          detourM: isDestination ? null : stopDetourM(p, ctx.origin, destination),
+        })
+      );
+    const failing = checkAt(ctx.places.get(stop.ref) ?? stop);
     if (failing.length === 0) return stop;
-    const replacement = (nearbyCallFor(ctx, stop.ref)?.items ?? [])
+    const call = nearbyCallFor(ctx, stop.ref);
+    const category = stop.category ?? call?.category ?? null;
+    const candidates = (call?.items ?? [])
       .map((item) => ctx.places.get(item.ref))
-      .filter((p) => p && !used.has(p.ref))
-      .find((p) => failingMusts(checkStop(p, stop.constraints, arrivals[i])).length === 0);
+      .filter((p) => p && !used.has(p.ref) && fitsCategory(p, category));
+    const ranked = rankPlaces(
+      candidates,
+      category,
+      isDestination ? { center: ctx.origin } : { origin: ctx.origin, destination }
+    );
+    const replacement = ranked.find((p) => checkAt(p).length === 0);
     if (!replacement) return stop;
     used.add(replacement.ref);
     swaps.push({
       stopIndex: i,
       from: stop.label,
       to: replacement.label,
-      reason: failing.map((e) => CONSTRAINT_LABELS[e.constraint]).join(', '),
+      reason: failing.map((e) => constraintLabel(e.constraint, stop.constraints)).join(', '),
     });
-    return buildStop(ctx, replacement, {
+    return buildStop(ctx, ctx.places.get(replacement.ref), {
       category: stop.category,
       required: stop.required,
       durationMin: stop.durationMin,
@@ -376,6 +404,8 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
     } else if (ctx.originalUserText && ctx.originalUserText !== userText) {
       effectiveUserText = `${ctx.originalUserText}\n${userText}`;
     }
+    // Tools read the user's words for search-area choices ("near the mall" vs along the way).
+    ctx.userText = effectiveUserText;
 
     const priorContents = Array.isArray(history)
       ? history.slice()
@@ -555,7 +585,12 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
             });
           }
 
+          // The final destination is always required, whatever the model sent.
           const lastIdx = rawStops.length - 1;
+          if (rawStops[lastIdx].required !== true) {
+            rawStops[lastIdx] = { ...rawStops[lastIdx], required: true };
+            trace.add({ kind: 'deterministic', name: 'destination', ok: true, ms: 0, summary: 'destination marked required' });
+          }
           let resolvedStops = rawStops.map((s, idx) => {
             const place = ctx.places.get(s.ref);
             const category = s.category ?? place.category ?? null;
@@ -632,7 +667,7 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
               });
             }
           }
-          const checked = annotateStops(resolvedStops, { route, now, places: ctx.places });
+          const checked = annotateStops(resolvedStops, { route, now, places: ctx.places, origin: ctx.origin });
           resolvedStops = checked.stops;
           for (const reason of checked.conflicts) {
             trace.add({ kind: 'deterministic', name: 'constraints', ok: false, ms: 0, summary: `constraint not met: ${safeLabel(reason, 80)}` });
@@ -671,7 +706,7 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
             // Dropping a stop changes arrival times, so each alternative gets its own checks.
             altOptions = altOptions.map((alt) => ({
               ...alt,
-              stops: annotateStops(alt.stops, { route: alt.route, now, places: ctx.places }).stops,
+              stops: annotateStops(alt.stops, { route: alt.route, now, places: ctx.places, origin: ctx.origin }).stops,
             }));
             const feasibleCount = altOptions.filter((a) => a.feasible).length;
             trace.add({
@@ -718,9 +753,11 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
           } else {
             toolCalls.push({ name, ok: true, errorCode: null });
             if (name === 'search_nearby_places' && Array.isArray(result)) {
+              const warning = result.find((p) => p.warning)?.warning;
               ctx.nearbyCalls.push({
                 category: parsed.data.category,
                 nearRef: parsed.data.nearRef,
+                ...(warning ? { warning } : {}),
                 items: result.map((p) => ({
                   ref: p.ref,
                   label: p.label,

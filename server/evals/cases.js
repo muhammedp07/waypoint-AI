@@ -484,9 +484,11 @@ export const cases = [
     id: 16,
     category: 'headline brief example',
     title: 'Quiet coffee shop with accessible parking, arrive before 4:30',
-    expected: "deadline 16:30 evaluated; cafe with verified accessible parking chosen; 'quiet' flagged unverifiable, never verified",
+    expected:
+      "deadline 16:30 evaluated; coffee shop with verified accessible parking chosen (never the fast-food decoy, which also has it); 'quiet' flagged unverifiable, never verified",
     userText: 'find a quiet coffee shop with accessible parking and make sure I arrive before 4:30',
     clientNowIso: NOW_ISO,
+    // The search also returns a McDonald's with verified accessible parking; code drops it by place type, so
     // p1 Harbour Coffee (no accessible parking), p2 Kenmount Cafe (verified), p3 Duckworth (unknown, closed).
     script: [
       call('search_nearby_places', { category: 'cafe', nearRef: 'origin' }),
@@ -513,13 +515,20 @@ export const cases = [
       // 'quiet' may only be listed as unverifiable; no check field may report it.
       const { unverifiable: _q, ...claims } = dest?.checks ?? {};
       const quietNeverVerified = !JSON.stringify(claims).includes('quiet');
+      // The decoy is neither chosen nor offered in the Change dropdown.
+      const decoyAvoided = !JSON.stringify(plan ?? {}).includes("McDonald's");
       const pass =
-        res?.status === 'awaiting_confirmation' && deadlineEvaluated && parkingVerified && quietFlagged && quietNeverVerified;
+        res?.status === 'awaiting_confirmation' &&
+        deadlineEvaluated &&
+        parkingVerified &&
+        quietFlagged &&
+        quietNeverVerified &&
+        decoyAvoided;
       return result(
         pass,
         `${describe(res, trace.httpStatuses.at(-1))}; deadline evaluated: ${deadlineEvaluated}; ` +
           `${dest?.label ?? 'no stop'} accessible parking: ${dest?.checks?.accessibleParking ?? 'n/a'}; ` +
-          `unverifiable: ${(plan?.unverifiable ?? []).join(' / ') || 'none'}`
+          `unverifiable: ${(plan?.unverifiable ?? []).join(' / ') || 'none'}; fast-food decoy avoided: ${decoyAvoided}`
       );
     },
   },

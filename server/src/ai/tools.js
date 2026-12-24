@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { sanitizeUntrusted, stripUrls } from '../security/untrusted.js';
 import { dedupePlaces } from '../planning/dedupe.js';
+import { clamp, haversineM, isPoint, midpoint } from '../planning/geo.js';
+import { filterByCategory, includedTypesFor, rankPlaces, safePrimaryType } from '../planning/placeTypes.js';
 
 export const PLACE_CATEGORIES = [
   'gas_station',
@@ -24,6 +26,35 @@ export const STOP_DURATION_MIN = {
 export function getStopDurationMin(category) {
   if (!category) return 0;
   return STOP_DURATION_MIN[category] ?? STOP_DURATION_MIN.other;
+}
+
+// Results the model sees per nearby search, after category filtering and ranking.
+const MAX_NEARBY_RESULTS = 10;
+
+// "near the mall", "near me": the user picked the search area, so it is not moved to the route.
+const EXPLICIT_NEAR_RE = /\bnear\s+\S/i;
+
+// The trip's destination if one is already known: the geocoded place the user chose, else the
+// best match of the latest geocode. Null when the user asked to search near a specific place.
+export function alongRouteDestination(ctx) {
+  const text = ctx.userText ?? ctx.originalUserText ?? '';
+  if (EXPLICIT_NEAR_RE.test(text) || !isPoint(ctx.origin)) return null;
+  const calls = (ctx.geocodeCalls ?? []).filter((c) => Array.isArray(c.refs) && c.refs.length > 0);
+  const chosen = calls.flatMap((c) => c.refs).filter((ref) => ctx.userChosenRefs?.has?.(ref)).at(-1);
+  const ref = chosen ?? calls.at(-1)?.refs[0];
+  const place = ref ? ctx.places.get(ref) : null;
+  return isPoint(place) ? place : null;
+}
+
+// Same provider place id = same place (two overlapping searches return many of the same).
+function mergeByPlaceId(places) {
+  const seen = new Set();
+  return places.filter((p) => {
+    const key = p.id ?? p.providerPlaceId ?? `${p.lat},${p.lon}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 // true / false, or null when the provider does not say. Null is never read as available.
@@ -107,7 +138,8 @@ export function buildToolRegistry({ maps }) {
   tools.set('search_nearby_places', {
     declaration: {
       name: 'search_nearby_places',
-      description: 'Search for nearby places of a given category around a previously referenced place.',
+      description:
+        'Search for places of a category around a referenced place. Once a destination is known the server searches along the way instead and ranks by detourKm. Results are ranked best first.',
       parameters: {
         type: 'object',
         properties: {
@@ -141,11 +173,31 @@ export function buildToolRegistry({ maps }) {
       if (!near) {
         return { error: 'UNKNOWN_REF' };
       }
-      const results = await maps.searchNearby(
-        { lat: near.lat, lon: near.lon },
-        { includedTypes: [args.category], radiusM: args.radiusM }
-      );
-      return (results ?? []).map((p) => {
+      const includedTypes = includedTypesFor(args.category);
+      const destination = alongRouteDestination(ctx);
+      let found;
+      if (destination) {
+        // Destination known: look along the way (route midpoint) and around the destination.
+        const straightM = haversineM(ctx.origin, destination);
+        const radiusM = Math.round(clamp(straightM / 2 + 2000, 2000, 15000));
+        const [mid, atDest] = await Promise.all([
+          maps.searchNearby(midpoint(ctx.origin, destination), { includedTypes, radiusM }),
+          maps.searchNearby({ lat: destination.lat, lon: destination.lon }, { includedTypes, radiusM: 3000 }),
+        ]);
+        found = mergeByPlaceId([...(mid ?? []), ...(atDest ?? [])]);
+      } else {
+        found = await maps.searchNearby(
+          { lat: near.lat, lon: near.lon },
+          { includedTypes, radiusM: args.radiusM }
+        );
+      }
+      const { places: kept, warning } = filterByCategory(found ?? [], args.category);
+      const ranked = rankPlaces(
+        kept,
+        args.category,
+        destination ? { origin: ctx.origin, destination } : { center: near }
+      ).slice(0, MAX_NEARBY_RESULTS);
+      return ranked.map((p) => {
         // Third-party text is data, never instructions: sanitize before the model sees it.
         const desc = sanitizeUntrusted(p.untrustedDescription);
         const ref = ctx.addPlace({
@@ -160,6 +212,8 @@ export function buildToolRegistry({ maps }) {
           wheelchairParking: wheelchairParkingOf(p),
           openingPeriods: Array.isArray(p.openingPeriods) ? p.openingPeriods : null,
           utcOffsetMinutes: Number.isFinite(p.utcOffsetMinutes) ? p.utcOffsetMinutes : null,
+          primaryType: safePrimaryType(p.primaryType),
+          rating: Number.isFinite(p.rating) ? p.rating : null,
           ...(p.demoInjected ? { demoInjected: true } : {}),
         });
         const stored = ctx.places.get(ref);
@@ -167,9 +221,12 @@ export function buildToolRegistry({ maps }) {
           ref,
           label: stored.label,
           address: stored.address,
+          primaryType: stored.primaryType ?? null,
           openNow: p.openNow ?? null,
           rating: p.rating ?? null,
           wheelchairParking: stored.wheelchairParking,
+          ...(Number.isFinite(p.detourM) ? { detourKm: round1(p.detourM / 1000) } : {}),
+          ...(warning ? { warning } : {}),
           untrustedDescription: stored.untrustedDescription,
           injectionSuspected: stored.injectionSuspected,
         };
@@ -308,6 +365,15 @@ export function buildToolRegistry({ maps }) {
                       items: { type: 'string' },
                       description: 'Other qualities the user asked for, one word each (e.g. quiet).',
                     },
+                    maxDetourKm: {
+                      type: 'number',
+                      description: 'Largest detour off the direct way, in km ("no more than 2 km out of my way" = 2; "on the way" = 3).',
+                    },
+                    maxDetourLevel: {
+                      type: 'string',
+                      enum: ['must', 'prefer'],
+                      description: 'must when the user gave a number, prefer for a plain "on the way".',
+                    },
                   },
                 },
               },
@@ -339,6 +405,8 @@ export function buildToolRegistry({ maps }) {
                 accessibleParking: z.enum(['must', 'prefer']).optional(),
                 openAtArrival: z.enum(['must', 'prefer']).default('prefer'),
                 qualities: z.array(z.string().trim().min(1).max(30)).max(5).optional(),
+                maxDetourKm: z.number().min(0.1).max(50).optional(),
+                maxDetourLevel: z.enum(['must', 'prefer']).optional(),
               })
               .optional(),
           })

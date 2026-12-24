@@ -1,16 +1,11 @@
 // Merge duplicate geocode results (pure). Providers sometimes return the same place twice
 // (e.g. a mall and its main entrance); counting both would trigger a needless clarification.
 
+import { haversineM } from './geo.js';
+
 export const DUPLICATE_RADIUS_M = 150;
 
-export function distanceM(a, b) {
-  const R = 6_371_000;
-  const toRad = (d) => (d * Math.PI) / 180;
-  const dLat = toRad(b.lat - a.lat);
-  const dLon = toRad(b.lon - a.lon);
-  const h = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dLon / 2) ** 2;
-  return 2 * R * Math.asin(Math.sqrt(h));
-}
+export const distanceM = haversineM;
 
 function nameOf(place) {
   const name = place?.name ?? String(place?.label ?? '').split(',')[0];

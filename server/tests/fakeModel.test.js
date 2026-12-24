@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { buildToolRegistry } from '../src/ai/tools.js';
-import * as prompt from '../src/ai/prompts/planner.v2.js';
+import * as prompt from '../src/ai/prompts/planner.v3.js';
 import { createPlanner } from '../src/ai/planner.js';
 import { createFakeModel, localTimePlus } from '../src/ai/fakeModel.js';
 import { createFixtureMaps, ORIGIN } from '../evals/fixtures.js';

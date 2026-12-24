@@ -199,3 +199,35 @@ test('searchNearby requests opening hours and returns periods, offset and access
     }
   );
 });
+
+test('searchNearby ranks by distance, asks for 20 results and returns primaryType and types', async () => {
+  let fieldMask;
+  let body;
+  await withStubbedFetch(
+    async (_url, init) => {
+      fieldMask = init.headers['X-Goog-FieldMask'];
+      body = JSON.parse(init.body);
+      return jsonResponse({
+        places: [
+          {
+            id: 'a', displayName: { text: "McDonald's" }, location: { latitude: 47.5, longitude: -52.7 },
+            primaryType: 'fast_food_restaurant', types: ['fast_food_restaurant', 'cafe', 'restaurant'],
+          },
+          { id: 'b', displayName: { text: 'Bean' }, location: { latitude: 47.6, longitude: -52.8 } },
+        ],
+      });
+    },
+    async () => {
+      const places = await searchNearby({ lat: 47.5, lon: -52.7 }, { includedTypes: ['coffee_shop', 'cafe'] });
+      assert.ok(fieldMask.includes('places.primaryType'));
+      assert.ok(fieldMask.includes('places.types'));
+      assert.equal(body.rankPreference, 'DISTANCE');
+      assert.equal(body.maxResultCount, 20);
+      assert.deepEqual(body.includedTypes, ['coffee_shop', 'cafe']);
+      assert.equal(places[0].primaryType, 'fast_food_restaurant');
+      assert.deepEqual(places[0].types, ['fast_food_restaurant', 'cafe', 'restaurant']);
+      assert.equal(places[1].primaryType, null);
+      assert.deepEqual(places[1].types, []);
+    }
+  );
+});

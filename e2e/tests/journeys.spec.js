@@ -67,7 +67,7 @@ test('AI ambiguity: pick a mall, confirm, then delete from history', async ({ pa
   // The agent trace stays open after the plan: at least 3 visible rows (model, tool, ... steps).
   const traceRows = page.getByTestId('agent-trace').getByTestId('agent-trace-row');
   await expect(traceRows.nth(2)).toBeVisible();
-  await expect(page.getByTestId('agent-trace')).toContainText('planner.v2');
+  await expect(page.getByTestId('agent-trace')).toContainText('planner.v3');
 });
 
 test('constraint conflict: three stops in 20 minutes shows alternatives', async ({ page, context }) => {

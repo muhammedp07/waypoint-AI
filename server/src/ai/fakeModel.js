@@ -59,6 +59,14 @@ function levelFor(text, phrase) {
   return new RegExp(`\\b(need|must|make sure)\\b[^,.;]*${phrase}`).test(text) ? 'must' : 'prefer';
 }
 
+// 'no more than 2 km out of my way' -> 2 km must; a plain 'on the way' -> 3 km prefer (same rule as the prompt).
+export function parseMaxDetour(text) {
+  const m = /\b(?:no more than|at most|within|under)\s+(\d+(?:\.\d+)?)\s*km\b/.exec(text);
+  if (m && /out of (?:my|the) way|detour|off route/.test(text)) return { maxDetourKm: Number(m[1]), maxDetourLevel: 'must' };
+  if (/\bon the way\b/.test(text)) return { maxDetourKm: 3, maxDetourLevel: 'prefer' };
+  return null;
+}
+
 const isError = (r) => Boolean(r?.result && typeof r.result === 'object' && !Array.isArray(r.result) && r.result.error);
 
 function nextCall({ nowIso, request, calls, results: allResults }) {
@@ -130,6 +138,7 @@ function nextCall({ nowIso, request, calls, results: allResults }) {
           ...(wantsParking ? { accessibleParking: levelFor(text, 'accessible parking') } : {}),
           openAtArrival: levelFor(text, 'open'),
           ...(qualities.length ? { qualities } : {}),
+          ...(parseMaxDetour(text) ?? {}),
         },
       }],
       ...(deadlineLocalTime ? { deadlineLocalTime } : {}),

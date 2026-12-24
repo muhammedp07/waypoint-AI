@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { buildToolRegistry } from '../src/ai/tools.js';
-import * as prompt from '../src/ai/prompts/planner.v2.js';
+import * as prompt from '../src/ai/prompts/planner.v3.js';
 import { createPlanner } from '../src/ai/planner.js';
 import { createFakeModel } from '../src/ai/fakeModel.js';
 import {
@@ -149,7 +149,7 @@ test('must accessible parking with no satisfying option: keeps the stop and repo
   assert.equal(res.plan.stops[0].label, 'Harbour Coffee');
   assert.equal(res.plan.stops[0].checks.accessibleParking, 'not_available');
   assert.equal(res.plan.conflict, true);
-  assert.deepEqual(res.plan.constraints.conflicts, ['No nearby cafe with verified accessible parking']);
+  assert.deepEqual(res.plan.constraints.conflicts, ['No coffee shop nearby has verified accessible parking']);
   assert.deepEqual(res.plan.constraints.swaps, []);
   const row = res.trace.find((r) => r.name === 'constraints');
   assert.equal(row.ok, false);

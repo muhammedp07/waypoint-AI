@@ -11,7 +11,7 @@ import {
   saveTrip,
 } from './api.js';
 import { useNavigation } from './nav/useNavigation.js';
-import { planToWaypoints } from './nav/plan.js';
+import { alternativeOptionLabel, placeTypeLabel, planToWaypoints } from './nav/plan.js';
 
 const ST_JOHNS = { lat: 47.5615, lng: -52.7126 };
 const MAX_WAYPOINTS = 10;
@@ -148,6 +148,7 @@ function CheckBadge({ tone, testId, children }) {
 function StopChecks({ checks }) {
   if (!checks) return null;
   const parking = PARKING_CHECK[checks.accessibleParking];
+  const detourTone = { within: 'ok', over: 'bad' }[checks.detourLimit] ?? 'unknown';
   const hours = {
     open: ['ok', `Open at arrival${checks.arrivalAt ? ` (${formatTime(checks.arrivalAt)})` : ''}`],
     closed: ['bad', 'Closed at arrival'],
@@ -155,12 +156,15 @@ function StopChecks({ checks }) {
   }[checks.openAtArrival];
   return (
     <>
-      {(parking || hours) && (
+      {(parking || hours || Number.isFinite(checks.detourKm)) && (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '2px' }}>
           {parking && (
             <CheckBadge tone={parking[0]} testId="stop-parking">♿ Accessible parking: {parking[1]}</CheckBadge>
           )}
           {hours && <CheckBadge tone={hours[0]} testId="stop-hours">{hours[1]}</CheckBadge>}
+          {Number.isFinite(checks.detourKm) && (
+            <CheckBadge tone={detourTone} testId="stop-detour">+{checks.detourKm.toFixed(1)} km detour</CheckBadge>
+          )}
         </div>
       )}
       {checks.unverifiable?.length > 0 && (
@@ -830,6 +834,9 @@ export default function App() {
                         {stop.required ? 'required' : 'optional'}
                       </span>
                       {stop.durationMin > 0 ? `${stop.durationMin} min` : 'Destination'}
+                      {placeTypeLabel(stop.primaryType) && (
+                        <span data-testid="stop-type"> · {placeTypeLabel(stop.primaryType)}</span>
+                      )}
                     </div>
                     <StopChecks checks={stop.checks} />
                     {stop.injectionSuspected && (
@@ -865,8 +872,7 @@ export default function App() {
                           </option>
                           {stop.alternatives.map((alt) => (
                             <option key={alt.ref} value={alt.ref}>
-                              {alt.label}
-                              {alt.openNow === true ? ' (open)' : alt.openNow === false ? ' (closed)' : ''}
+                              {alternativeOptionLabel(alt)}
                             </option>
                           ))}
                         </select>

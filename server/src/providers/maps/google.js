@@ -10,7 +10,7 @@ const TIMEOUT_MS = 8000;
 
 const GEOCODE_FIELDS = 'places.id,places.displayName,places.formattedAddress,places.location';
 const NEARBY_FIELDS =
-  'places.id,places.displayName,places.formattedAddress,places.location,places.currentOpeningHours.openNow,places.accessibilityOptions,places.rating,places.editorialSummary,places.regularOpeningHours,places.utcOffsetMinutes';
+  'places.id,places.displayName,places.formattedAddress,places.location,places.currentOpeningHours.openNow,places.accessibilityOptions,places.rating,places.editorialSummary,places.regularOpeningHours,places.utcOffsetMinutes,places.primaryType,places.types';
 const ROUTE_FIELDS =
   'routes.duration,routes.staticDuration,routes.distanceMeters,routes.polyline.encodedPolyline,routes.legs.duration,routes.legs.distanceMeters';
 
@@ -101,7 +101,9 @@ export async function geocode(text, focus) {
 export async function searchNearby({ lat, lon }, { includedTypes, radiusM = 5000 }) {
   const body = {
     includedTypes,
-    maxResultCount: 10,
+    // Closest first; the tool then ranks by category fit and detour.
+    rankPreference: 'DISTANCE',
+    maxResultCount: 20,
     locationRestriction: {
       circle: {
         center: { latitude: lat, longitude: lon },
@@ -126,6 +128,9 @@ export async function searchNearby({ lat, lon }, { includedTypes, radiusM = 5000
       openingPeriods: Array.isArray(p.regularOpeningHours?.periods) ? p.regularOpeningHours.periods : null,
       utcOffsetMinutes: Number.isFinite(p.utcOffsetMinutes) ? p.utcOffsetMinutes : null,
       rating: p.rating ?? null,
+      // e.g. 'coffee_shop' vs 'fast_food_restaurant': a search for type cafe returns both.
+      primaryType: typeof p.primaryType === 'string' ? p.primaryType : null,
+      types: Array.isArray(p.types) ? p.types.filter((t) => typeof t === 'string') : [],
       untrustedDescription: p.editorialSummary?.text ?? null,
       source: 'google',
     }))

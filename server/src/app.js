@@ -17,7 +17,7 @@ import { createFakeModel } from './ai/fakeModel.js';
 import { withDemoFailure } from './ai/demoFailure.js';
 import { createTrace, feasibilitySummary, routeSummary } from './ai/trace.js';
 import { buildToolRegistry } from './ai/tools.js';
-import * as plannerPrompt from './ai/prompts/planner.v2.js';
+import * as plannerPrompt from './ai/prompts/planner.v3.js';
 import { createPlanner } from './ai/planner.js';
 import { deadlineFromLocal, evaluatePlan } from './planning/feasibility.js';
 import { annotateStops } from './planning/constraints.js';
@@ -354,7 +354,8 @@ export function createApp({
       address: targetStop.address ?? null,
       openNow: targetStop.openNow ?? null,
     };
-    const updatedAlts = [oldAlt, ...alts.filter((a) => a.ref !== body.ref)].slice(0, 3);
+    // annotateStops re-ranks these (same kind, detour) and keeps the top 5.
+    const updatedAlts = [oldAlt, ...alts.filter((a) => a.ref !== body.ref)];
     const updatedStop = {
       ...targetStop,
       ref: newPlace.ref,
@@ -363,6 +364,7 @@ export function createApp({
       lat: newPlace.lat,
       lon: newPlace.lon,
       providerPlaceId: newPlace.providerPlaceId ?? null,
+      primaryType: newPlace.primaryType ?? null,
       openNow: chosenAlt.openNow ?? null,
       injectionSuspected: Boolean(newPlace.injectionSuspected),
       demoInjected: Boolean(newPlace.demoInjected),
@@ -401,7 +403,7 @@ export function createApp({
     }
 
     // The user's swap is not overridden, but its constraint checks are recomputed honestly.
-    const checked = annotateStops(updatedStops, { route, now, places: placeByRef });
+    const checked = annotateStops(updatedStops, { route, now, places: placeByRef, origin: pending.origin ?? null });
     const feasibility = evaluatePlan({ route, stops: checked.stops, now, deadline });
     trace.add({ kind: 'deterministic', name: 'feasibility', ok: true, ms: 0, summary: feasibilitySummary(feasibility) });
     const updatedPlan = {
