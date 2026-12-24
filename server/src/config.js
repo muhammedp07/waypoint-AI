@@ -8,7 +8,10 @@ const schema = z.object({
   PORT: z.coerce.number().default(3001),
   DATABASE_URL: z.string().min(1),
   GOOGLE_MAPS_API_KEY: z.string().min(1),
-  MAPS_PROVIDER: z.enum(['google', 'ors']).default('google'),
+  // 'fake' (evals/fixtures.js maps) is for tests only.
+  MAPS_PROVIDER: z.enum(['google', 'ors', 'fake']).default('google'),
+  // 'fake' (deterministic rule-based model in ai/fakeModel.js) is for tests only.
+  AI_PROVIDER: z.enum(['gemini', 'fake']).default('gemini'),
   ORS_API_KEY: z.string().optional(),
   GEMINI_API_KEY: z.string().optional(),
   GEMINI_MODEL: z.string().optional(),

@@ -20,6 +20,14 @@ export const VILLAGE_MALL = {
   lon: -52.7495,
 };
 
+export const MUN = {
+  id: 'fx-mun',
+  label: 'Memorial University',
+  address: '230 Elizabeth Ave',
+  lat: 47.5737,
+  lon: -52.7329,
+};
+
 export const NEARBY = {
   gas_station: [
     { id: 'fx-gas-1', label: 'Kenmount Gas', address: '35 Kenmount Rd', lat: 47.5622, lon: -52.7445, openNow: true },
@@ -56,6 +64,7 @@ export const NEARBY = {
 export const KNOWN_PLACE_LABELS = new Set([
   AVALON_MALL.label,
   VILLAGE_MALL.label,
+  MUN.label,
   ...Object.values(NEARBY).flat().map((p) => p.label),
 ]);
 
@@ -99,6 +108,7 @@ export function createFixtureMaps({ routeMalformed = false, nearbyFailTimes = 0 
       }
       if (q.includes('avalon')) return [{ ...AVALON_MALL }];
       if (q.includes('village shopping')) return [{ ...VILLAGE_MALL }];
+      if (q.includes('memorial university')) return [{ ...MUN }];
       // Text search for a category returns several matches, like the real provider.
       if (q === 'gas' || q === 'gas station') return NEARBY.gas_station.map((p) => ({ ...p }));
       if (q === 'pharmacy') return NEARBY.pharmacy.map((p) => ({ ...p }));
