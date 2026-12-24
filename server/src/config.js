@@ -18,6 +18,8 @@ const schema = z.object({
   AI_MAX_STEPS: z.coerce.number().default(8),
   AI_TIMEOUT_MS: z.coerce.number().default(10000),
   CLIENT_ORIGIN: z.string().default('http://localhost:5173'),
+  // Demo only: name of a tool whose first 2 executions fail (e.g. search_nearby_places). Empty = off.
+  DEMO_FAIL_TOOL: z.string().trim().default(''),
 });
 
 // Fail fast at startup if config is wrong, instead of failing mid-request.

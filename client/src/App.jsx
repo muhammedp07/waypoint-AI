@@ -122,6 +122,44 @@ function Spinner() {
   );
 }
 
+const TRACE_KIND_LABEL = { model: 'model', tool: 'tool', guard: 'guard', deterministic: 'code' };
+
+// Redacted, server-built record of the planner's steps: names, codes, counts and timings only.
+function AgentTrace({ data }) {
+  const rows = Array.isArray(data?.trace) ? data.trace : [];
+  if (rows.length === 0) return null;
+  const footer = [data.model, data.promptVersion, Number.isFinite(data.totalMs) ? `${data.totalMs} ms` : null]
+    .filter(Boolean)
+    .join(' · ');
+  return (
+    <details className="agent-trace" data-testid="agent-trace" open>
+      <summary>Agent trace ({rows.length} steps)</summary>
+      <ol className="trace-rows">
+        {rows.map((row) => (
+          <li
+            key={row.step}
+            data-testid="agent-trace-row"
+            className={`trace-row trace-${row.kind}${row.ok ? '' : ' trace-failed'}`}
+          >
+            <span className="muted" style={{ margin: 0 }}>{row.step}</span>
+            <span className="trace-ok" title={row.retries ? `retried ${row.retries}x` : undefined}>
+              {row.ok ? '✓' : '✗'}
+              {row.retries ? `↻${row.retries}` : ''}
+            </span>
+            <span className="trace-kind">{TRACE_KIND_LABEL[row.kind] ?? row.kind}</span>
+            <span className="trace-detail">
+              <span className="trace-name">{row.name}</span>
+              {row.summary}
+            </span>
+            <span className="trace-ms">{row.ms} ms</span>
+          </li>
+        ))}
+      </ol>
+      {footer && <p className="muted trace-footer">{footer}</p>}
+    </details>
+  );
+}
+
 function toTripStop(place) {
   const isProvider = Boolean(place.source);
   return {
@@ -223,6 +261,7 @@ export default function App() {
   const [selectedAltIndex, setSelectedAltIndex] = useState(null);
   const [confirmingPlan, setConfirmingPlan] = useState(false);
   const [swappingStopIndex, setSwappingStopIndex] = useState(null);
+  const [aiTrace, setAiTrace] = useState(null); // { trace, model, promptVersion, totalMs, seq }
 
   const [navSource, setNavSource] = useState('gps');
   const [rerouteToast, setRerouteToast] = useState(null);
@@ -482,7 +521,16 @@ export default function App() {
     }
   }
 
+  // Kept separately from aiState so the trace stays visible after the plan is confirmed.
+  // seq remounts the panel, so it opens again for every new response.
+  function showTrace(data) {
+    if (!Array.isArray(data?.trace)) return;
+    const { trace, model, promptVersion, totalMs } = data;
+    setAiTrace((prev) => ({ trace, model, promptVersion, totalMs, seq: (prev?.seq ?? 0) + 1 }));
+  }
+
   async function applyAiResponse(data) {
+    showTrace(data);
     setAiState(data);
     setSelectedAltIndex(null);
     if (data?.status === 'awaiting_confirmation' && data.plan) {
@@ -502,6 +550,7 @@ export default function App() {
     }
     setAiBusy(true);
     setSaveStatus('idle');
+    setAiTrace(null);
     try {
       const data = await postPlanApi('/plan', {
         text: aiText.trim(),
@@ -543,6 +592,7 @@ export default function App() {
     setSwappingStopIndex(stopIndex);
     try {
       const data = await postPlanApi(`/plan/${aiState.planId}/swap`, { stopIndex, ref });
+      showTrace(data);
       setAiState((prev) => (prev ? { ...prev, status: data.status, plan: data.plan } : prev));
       setSelectedAltIndex(null);
       await drawPlanRoute(data.plan.stops, data.plan.route);
@@ -839,6 +889,8 @@ export default function App() {
               </div>
             </div>
           )}
+
+          {aiTrace && <AgentTrace key={aiTrace.seq} data={aiTrace} />}
         </section>
 
         <section>
