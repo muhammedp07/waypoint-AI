@@ -54,7 +54,9 @@ test('fake model: "20 minutes" plans 3 stops with a 20-min deadline that does no
 
 test('fake model: "simulate timeout" fails with AI_TIMEOUT and manual fallback', async () => {
   const res = await makePlanner().run({ userText: 'simulate timeout', origin: ORIGIN, clientNowIso: NOW_ISO });
-  assert.deepEqual(res, { status: 'failed', fallback: 'manual_entry', code: 'AI_TIMEOUT' });
+  const { status, fallback, code } = res;
+  assert.deepEqual({ status, fallback, code }, { status: 'failed', fallback: 'manual_entry', code: 'AI_TIMEOUT' });
+  assert.deepEqual(res.trace.map((r) => [r.kind, r.ok, r.errorCode]), [['model', false, 'AI_TIMEOUT']]);
 });
 
 test('fake model: unknown request fails instead of guessing', async () => {

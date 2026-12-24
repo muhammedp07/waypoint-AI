@@ -300,11 +300,13 @@ test('6. model throwing AI_TIMEOUT returns failed with fallback manual_entry', a
     clientNowIso: NOW_ISO,
   });
 
-  assert.deepEqual(res, {
+  const { status, fallback, code } = res;
+  assert.deepEqual({ status, fallback, code }, {
     status: 'failed',
     fallback: 'manual_entry',
     code: 'AI_TIMEOUT',
   });
+  assert.equal(res.trace.at(-1).errorCode, 'AI_TIMEOUT');
 });
 
 test('7. step limit reached returns failed', async () => {

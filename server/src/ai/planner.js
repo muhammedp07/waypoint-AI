@@ -10,6 +10,7 @@ import {
   tokens,
 } from '../planning/ambiguity.js';
 import { redact } from '../security/redact.js';
+import { createTrace, errorSummary, feasibilitySummary, routeSummary, safeCode, safeName } from './trace.js';
 
 const RETRY_DELAY_MS = 300;
 
@@ -111,7 +112,7 @@ function buildState(contents, ctx) {
   };
 }
 
-async function checkStopGrounding(stops, ctx, userText, geocodeTool) {
+async function checkStopGrounding(stops, ctx, userText, geocodeTool, trace) {
   for (const stop of stops) {
     if (ctx.userChosenRefs.has(stop.ref)) continue;
     const call = ctx.geocodeCalls.find((c) => c.refs.includes(stop.ref));
@@ -130,13 +131,25 @@ async function checkStopGrounding(stops, ctx, userText, geocodeTool) {
     let optionRefs = call.refs.slice();
 
     if (optionRefs.length < 2 && geocodeTool) {
+      // The guard looks up the vague term itself so the options come from real results.
+      const stats = {};
+      const t0 = Date.now();
       try {
-        const res = await runWithRetry(() => geocodeTool.run({ query: term }, ctx));
+        const res = await runWithRetry(() => geocodeTool.run({ query: term }, ctx), stats);
         if (Array.isArray(res?.places)) {
           optionRefs = res.places.map((p) => p.ref);
         }
+        trace?.add({
+          kind: 'tool', name: 'geocode_place', ok: true, retries: stats.retries, ms: Date.now() - t0,
+          summary: toolResultSummary('geocode_place', res),
+        });
       } catch (err) {
         logError(err);
+        const code = err?.code ?? 'TOOL_ERROR';
+        trace?.add({
+          kind: 'tool', name: 'geocode_place', ok: false, errorCode: code, retries: stats.retries,
+          ms: Date.now() - t0, summary: errorSummary(err, code),
+        });
       }
     }
 
@@ -186,14 +199,30 @@ function clarificationOptionRefs(modelRefs, ctx, userText) {
   return { refs: refs.slice(0, 4), added };
 }
 
-async function runWithRetry(fn) {
+// One retry on provider errors. `stats.retries` counts it for the trace.
+async function runWithRetry(fn, stats = {}) {
   try {
     return await fn();
   } catch (err) {
     if (!(err instanceof ProviderError)) throw err;
+    stats.retries = (stats.retries ?? 0) + 1;
     await sleep(RETRY_DELAY_MS);
     return fn();
   }
+}
+
+// Short, redacted description of a tool result: counts and codes, never labels or text.
+function toolResultSummary(name, result) {
+  if (result && typeof result === 'object' && !Array.isArray(result) && result.error) {
+    return `rejected: ${safeCode(result.error)}`;
+  }
+  if (name === 'compute_route') return routeSummary(result);
+  if (name === 'estimate_stop_duration') return `${result?.durationMin ?? '?'} min`;
+  const places = Array.isArray(result) ? result : Array.isArray(result?.places) ? result.places : null;
+  if (!places) return 'ok';
+  const parts = [`${places.length} ${places.length === 1 ? 'place' : 'places'}`];
+  if (places.some((p) => p?.injectionSuspected)) parts.push('sanitized untrusted text');
+  return parts.join(', ');
 }
 
 export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = () => { } }) {
@@ -219,6 +248,15 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
     const toolCalls = [];
     // Token counts stay null when the model reports no usage (e.g. fakes in tests).
     const meta = { userId, tokensIn: null, tokensOut: null };
+    const trace = createTrace();
+    // Every result carries the redacted trace and what produced it.
+    const finish = (result) => ({
+      ...result,
+      trace: trace.rows,
+      model: model.name,
+      promptVersion: prompt.version,
+      totalMs: Date.now() - startMs,
+    });
 
     const initialPlaces =
       history && !Array.isArray(history) && Array.isArray(history.places) ? history.places : [];
@@ -274,6 +312,7 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
 
     for (let step = 0; step < maxSteps; step += 1) {
       let response;
+      const modelT0 = Date.now();
       try {
         response = await model.generate({
           system: prompt.system,
@@ -283,9 +322,18 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
       } catch (err) {
         logError(err);
         const code = err?.code ?? 'INTERNAL';
+        trace.add({
+          kind: 'model', name: model.name, ok: false, errorCode: code, ms: Date.now() - modelT0,
+          summary: `failed: ${safeCode(code)}`,
+        });
         emitLog({ startMs, meta, success: false, toolCalls, errorCode: code });
-        return { status: 'failed', fallback: 'manual_entry', code };
+        return finish({ status: 'failed', fallback: 'manual_entry', code });
       }
+      const requested = (Array.isArray(response.calls) ? response.calls : []).map((c) => safeName(c?.name));
+      trace.add({
+        kind: 'model', name: model.name, ok: true, ms: Date.now() - modelT0,
+        summary: requested.length ? `requested: ${requested.join(', ')}` : 'requested: nothing',
+      });
 
       const usage = response.usage;
       if (Number.isFinite(usage?.promptTokenCount)) {
@@ -305,8 +353,12 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
       for (const call of calls) {
         const { name, args } = call;
         const tool = tools.get(name);
+        const toolT0 = Date.now();
+        const rejectRow = (code) =>
+          trace.add({ kind: 'tool', name, ok: false, errorCode: code, ms: Date.now() - toolT0, summary: `rejected: ${code}` });
 
         if (!tool) {
+          rejectRow('TOOL_NOT_ALLOWED');
           toolCalls.push({ name, ok: false, errorCode: 'TOOL_NOT_ALLOWED' });
           functionResponses.push({
             functionResponse: {
@@ -321,8 +373,9 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
           if (lastProposal) {
             toolCalls.push({ name, ok: true, errorCode: null });
             emitLog({ startMs, meta, success: true, toolCalls, errorCode: null });
-            return lastProposal;
+            return finish(lastProposal);
           }
+          rejectRow('NO_PROPOSAL');
           toolCalls.push({ name, ok: false, errorCode: 'NO_PROPOSAL' });
           functionResponses.push({
             functionResponse: {
@@ -335,6 +388,7 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
 
         const parsed = tool.schema.safeParse(args ?? {});
         if (!parsed.success) {
+          rejectRow('INVALID_ARGS');
           toolCalls.push({ name, ok: false, errorCode: 'INVALID_ARGS' });
           functionResponses.push({
             functionResponse: {
@@ -355,21 +409,29 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
             .map((ref) => ctx.places.get(ref))
             .map((p) => ({ ref: p.ref, label: p.label, address: p.address }));
 
+          trace.add({
+            kind: 'tool', name, ok: true, ms: Date.now() - toolT0,
+            summary: `asked: ${options.length} ${options.length === 1 ? 'option' : 'options'}`,
+          });
+          if (added) {
+            trace.add({ kind: 'guard', name: 'clarification_guard', ok: true, ms: 0, summary: 'clarification enforced: verified_options' });
+          }
           toolCalls.push({ name, ok: true, errorCode: null });
           emitLog({ startMs, meta, success: true, toolCalls, errorCode: null });
-          return {
+          return finish({
             status: 'needs_clarification',
             question: parsed.data.question,
             options,
             state: buildState(contents, ctx),
             ...(added ? { enforcedBy: 'server', reason: 'verified_options' } : {}),
-          };
+          });
         }
 
         if (name === 'propose_plan') {
           const { stops: rawStops, deadlineLocalTime, notes } = parsed.data;
           const missingRef = rawStops.find((s) => !ctx.places.has(s.ref));
           if (missingRef) {
+            rejectRow('UNKNOWN_REF');
             toolCalls.push({ name, ok: false, errorCode: 'UNKNOWN_REF' });
             functionResponses.push({
               functionResponse: {
@@ -380,13 +442,23 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
             continue;
           }
 
+          trace.add({
+            kind: 'tool', name, ok: true, ms: Date.now() - toolT0,
+            summary: `${rawStops.length} ${rawStops.length === 1 ? 'stop' : 'stops'} proposed`,
+          });
+
           const groundingIssue = await checkStopGrounding(
             rawStops,
             ctx,
             effectiveUserText,
-            tools.get('geocode_place')
+            tools.get('geocode_place'),
+            trace
           );
           if (groundingIssue) {
+            trace.add({
+              kind: 'guard', name: 'grounding_guard', ok: true, ms: 0,
+              summary: `clarification enforced: ${groundingIssue.reason}`,
+            });
             const normalizedTerm = normalizeQuery(groundingIssue.term);
             const options = groundingIssue.optionRefs
               .slice(0, 4)
@@ -395,14 +467,14 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
               .map((p) => ({ ref: p.ref, label: p.label, address: p.address }));
             toolCalls.push({ name, ok: false, errorCode: 'CLARIFICATION_ENFORCED' });
             emitLog({ startMs, meta, success: true, toolCalls, errorCode: 'CLARIFICATION_ENFORCED' });
-            return {
+            return finish({
               status: 'needs_clarification',
               question: `Which ${normalizedTerm} did you mean?`,
               options,
               state: buildState(contents, ctx),
               enforcedBy: 'server',
               reason: groundingIssue.reason,
-            };
+            });
           }
 
           const lastIdx = rawStops.length - 1;
@@ -440,13 +512,24 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
 
           const computeRouteTool = tools.get('compute_route');
           let route;
+          const routeStats = {};
+          const routeT0 = Date.now();
           try {
-            route = await runWithRetry(() =>
-              computeRouteTool.run({ refs: ['origin', ...resolvedStops.map((s) => s.ref)] }, ctx)
+            route = await runWithRetry(
+              () => computeRouteTool.run({ refs: ['origin', ...resolvedStops.map((s) => s.ref)] }, ctx),
+              routeStats
             );
+            trace.add({
+              kind: 'tool', name: 'compute_route', ok: true, retries: routeStats.retries,
+              ms: Date.now() - routeT0, summary: routeSummary(route),
+            });
           } catch (err) {
             logError(err);
             const code = err instanceof ProviderError ? err.code : 'PROVIDER_ERROR';
+            trace.add({
+              kind: 'tool', name: 'compute_route', ok: false, errorCode: code, retries: routeStats.retries,
+              ms: Date.now() - routeT0, summary: errorSummary(err, code),
+            });
             toolCalls.push({ name, ok: false, errorCode: code });
             functionResponses.push({
               functionResponse: {
@@ -462,9 +545,11 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
             ? deadlineFromLocal(deadlineLocalTime, clientNowIso)
             : null;
           const feasibility = evaluatePlan({ route, stops: resolvedStops, now, deadline });
+          trace.add({ kind: 'deterministic', name: 'feasibility', ok: true, ms: 0, summary: feasibilitySummary(feasibility) });
 
           let altOptions = [];
           if (!feasibility.feasible && computeRouteTool) {
+            const altT0 = Date.now();
             const refByCoord = new Map();
             refByCoord.set(`${ctx.origin.lat},${ctx.origin.lon}`, 'origin');
             for (const s of resolvedStops) {
@@ -486,6 +571,11 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
               logError(err);
               altOptions = [];
             }
+            const feasibleCount = altOptions.filter((a) => a.feasible).length;
+            trace.add({
+              kind: 'deterministic', name: 'alternatives', ok: true, ms: Date.now() - altT0,
+              summary: `${altOptions.length} alternatives, ${feasibleCount} feasible`,
+            });
           }
 
           const plan = {
@@ -506,12 +596,18 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
 
           toolCalls.push({ name, ok: true, errorCode: null });
           emitLog({ startMs, meta, success: true, toolCalls, errorCode: null });
-          return lastProposal;
+          return finish(lastProposal);
         }
 
+        const stats = {};
         try {
-          const result = await runWithRetry(() => tool.run(parsed.data, ctx));
-          if (result && typeof result === 'object' && !Array.isArray(result) && result.error) {
+          const result = await runWithRetry(() => tool.run(parsed.data, ctx), stats);
+          const failed = Boolean(result && typeof result === 'object' && !Array.isArray(result) && result.error);
+          trace.add({
+            kind: 'tool', name, ok: !failed, errorCode: failed ? result.error : undefined, retries: stats.retries,
+            ms: Date.now() - toolT0, summary: toolResultSummary(name, result),
+          });
+          if (failed) {
             toolCalls.push({ name, ok: false, errorCode: result.error });
           } else {
             toolCalls.push({ name, ok: true, errorCode: null });
@@ -537,6 +633,10 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
         } catch (err) {
           logError(err);
           const code = err instanceof ProviderError ? err.code : 'TOOL_ERROR';
+          trace.add({
+            kind: 'tool', name, ok: false, errorCode: code, retries: stats.retries,
+            ms: Date.now() - toolT0, summary: errorSummary(err, code),
+          });
           toolCalls.push({ name, ok: false, errorCode: code });
           functionResponses.push({
             functionResponse: {
@@ -554,7 +654,7 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
 
     console.error(redact('[planner] MAX_STEPS_EXCEEDED Step limit reached'));
     emitLog({ startMs, meta, success: false, toolCalls, errorCode: 'MAX_STEPS_EXCEEDED' });
-    return { status: 'failed', fallback: 'manual_entry', code: 'MAX_STEPS_EXCEEDED' };
+    return finish({ status: 'failed', fallback: 'manual_entry', code: 'MAX_STEPS_EXCEEDED' });
   }
 
   return { run };

@@ -55,6 +55,13 @@ cd e2e && npm install && npx playwright install chromium && npm test   # browser
 - Nearby stops can be swapped among verified alternatives; swaps are recomputed deterministically.
 - Prompt-injection resistance (Capability J): tool allow-list and place refs, sanitized third-party place text, URL-stripped plan notes, redacted logs, a per-user planner rate limit, a least-privilege DB role and data retention. See [docs/SECURITY.md](docs/SECURITY.md).
 - Evaluation and CI: 14 offline/live eval cases with success, tool-call, clarification, latency and token metrics ([docs/TEST_CASES.md](docs/TEST_CASES.md)); planner events record tokens and prompt version; `GET /api/eval/summary` reports per-user success rate, p50/p95 latency and top error codes; GitHub Actions runs tests and the offline eval on every push.
+- Agent trace panel: shows each model call, tool call, guard and deterministic step with timings (redacted). The server builds the trace from names, error codes, counts, distances and timings only; it never contains user text, tool arguments, coordinates or third-party place text.
+
+### Simulated and demo switches (all off by default)
+- `DEMO_INJECTION=true`: plants a prompt-injection payload in the first nearby result (see [docs/SECURITY.md](docs/SECURITY.md)).
+- `DEMO_FAIL_TOOL=<tool name>` (e.g. `search_nearby_places`): the first 2 executions of that tool fail with a simulated outage (`PROVIDER_UNAVAILABLE`, "Simulated outage (demo)"). That outlasts the planner's single internal retry, so the model must recover; the Agent trace shows the failed row as "simulated outage (demo)". The server logs `[demo] simulated failure for <tool>` at startup.
+- Simulated drive: a labeled "Simulated" navigation mode with a "Force detour" button.
+- `MAPS_PROVIDER=fake`, `AI_PROVIDER=fake`: test-only fixture maps and rule-based model used by the e2e suite.
 
 ## REST API
 All endpoints except `/api/health`, `/api/health/db`, and `POST /api/session` require `Authorization: Bearer <token>`.
@@ -65,7 +72,7 @@ All endpoints except `/api/health`, `/api/health/db`, and `POST /api/session` re
 - `POST /api/geocode` — Searches candidate places matching a text query with optional focus coordinates.
 - `POST /api/route` — Computes driving route geometry, distance, duration, and legs for 2–10 waypoints.
 - `POST /api/places/nearby` — Searches nearby places by category around a coordinate within a radius.
-- `POST /api/plan` — Runs the AI trip planner and returns `needs_clarification`, `awaiting_confirmation`, or `failed` with `fallback: "manual_entry"`.
+- `POST /api/plan` — Runs the AI trip planner and returns `needs_clarification`, `awaiting_confirmation`, or `failed` with `fallback: "manual_entry"`. Every response (also `/answer` and `/swap`) includes `trace` (redacted step rows), `model`, `promptVersion` and `totalMs`.
 - `POST /api/plan/:planId/answer` — Resumes a pending clarification plan with `{ ref }` or `{ text }`.
 - `POST /api/plan/:planId/confirm` — Saves an `awaiting_confirmation` plan as a trip (`Idempotency-Key` required; stops sourced as `provider`) and deletes the pending plan.
 - `POST /api/trips` — Saves a trip with 2–10 stops (`Idempotency-Key` required).

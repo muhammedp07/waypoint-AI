@@ -14,6 +14,8 @@ import { config } from './config.js';
 import { ProviderError } from './errors.js';
 import { createGeminiAdapter } from './ai/gemini.js';
 import { createFakeModel } from './ai/fakeModel.js';
+import { withDemoFailure } from './ai/demoFailure.js';
+import { createTrace, feasibilitySummary, routeSummary } from './ai/trace.js';
 import { buildToolRegistry } from './ai/tools.js';
 import * as plannerPromptV1 from './ai/prompts/planner.v1.js';
 import { createPlanner } from './ai/planner.js';
@@ -125,7 +127,15 @@ function createDefaultPlanner(mapsProvider) {
       },
     };
   }
-  const tools = buildToolRegistry({ maps: mapsProvider });
+  let tools = buildToolRegistry({ maps: mapsProvider });
+  if (config.DEMO_FAIL_TOOL) {
+    if (tools.has(config.DEMO_FAIL_TOOL)) {
+      console.log(`[demo] simulated failure for ${config.DEMO_FAIL_TOOL}`);
+      tools = withDemoFailure(tools, config.DEMO_FAIL_TOOL);
+    } else {
+      console.warn(`[demo] DEMO_FAIL_TOOL ignored: unknown tool ${config.DEMO_FAIL_TOOL}`);
+    }
+  }
   return createPlanner({
     model,
     tools,
@@ -137,12 +147,23 @@ function createDefaultPlanner(mapsProvider) {
   });
 }
 
+// Redacted agent trace and what produced it (see ai/trace.js). Absent for injected planners that omit it.
+function traceFields(result) {
+  return {
+    ...(Array.isArray(result.trace) ? { trace: result.trace } : {}),
+    ...(result.model !== undefined ? { model: result.model } : {}),
+    ...(result.promptVersion !== undefined ? { promptVersion: result.promptVersion } : {}),
+    ...(result.totalMs !== undefined ? { totalMs: result.totalMs } : {}),
+  };
+}
+
 function formatPlanResponse(planId, result) {
   if (result.status === 'failed') {
     return {
       status: 'failed',
       fallback: result.fallback ?? 'manual_entry',
       code: result.code,
+      ...traceFields(result),
     };
   }
   return {
@@ -151,6 +172,7 @@ function formatPlanResponse(planId, result) {
     ...(result.question !== undefined ? { question: result.question } : {}),
     ...(result.options !== undefined ? { options: result.options } : {}),
     ...(result.plan !== undefined ? { plan: result.plan } : {}),
+    ...traceFields(result),
   };
 }
 
@@ -251,6 +273,8 @@ export function createApp({
       origin: body.origin,
       rawRequest: body.text,
       clientNowIso: body.clientNowIso,
+      model: result.model ?? null,
+      promptVersion: result.promptVersion ?? null,
     });
     return res.status(200).json(formatPlanResponse(planId, result));
   }));
@@ -279,6 +303,8 @@ export function createApp({
       status: result.status,
       state: result.state ?? null,
       plan: result.plan ?? null,
+      model: result.model ?? pending.model ?? null,
+      promptVersion: result.promptVersion ?? pending.promptVersion ?? null,
     });
     return res.status(200).json(formatPlanResponse(planId, result));
   }));
@@ -286,6 +312,7 @@ export function createApp({
   app.post('/api/plan/:planId/swap', requireSession, planLimiter, ah(async (req, res) => {
     const planId = planIdParam.parse(req.params.planId);
     const body = planSwapBody.parse(req.body);
+    const startMs = Date.now();
     const pending = pendingStore.get(planId);
     if (!pending || pending.userId !== req.userId) {
       return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Plan not found.' } });
@@ -348,7 +375,11 @@ export function createApp({
           ...updatedStops.map((s) => ({ lat: s.lat, lon: s.lon })),
         ]
       : updatedStops.map((s) => ({ lat: s.lat, lon: s.lon }));
+    // Swap runs in code, no model call: the trace shows the re-route and the feasibility check.
+    const trace = createTrace();
+    const routeT0 = Date.now();
     const route = await mapsProvider.route(waypoints);
+    trace.add({ kind: 'tool', name: 'compute_route', ok: true, ms: Date.now() - routeT0, summary: routeSummary(route) });
 
     const now = pending.clientNowIso ? new Date(pending.clientNowIso) : new Date();
     let deadline = null;
@@ -369,6 +400,7 @@ export function createApp({
     }
 
     const feasibility = evaluatePlan({ route, stops: updatedStops, now, deadline });
+    trace.add({ kind: 'deterministic', name: 'feasibility', ok: true, ms: 0, summary: feasibilitySummary(feasibility) });
     const updatedPlan = {
       ...pending.plan,
       stops: updatedStops,
@@ -381,7 +413,14 @@ export function createApp({
       plan: updatedPlan,
     });
 
-    return res.status(200).json({ status: 'awaiting_confirmation', plan: updatedPlan });
+    return res.status(200).json({
+      status: 'awaiting_confirmation',
+      plan: updatedPlan,
+      trace: trace.rows,
+      model: pending.model ?? null,
+      promptVersion: pending.promptVersion ?? null,
+      totalMs: Date.now() - startMs,
+    });
   }));
 
   app.post('/api/plan/:planId/confirm', requireSession, planLimiter, ah(async (req, res) => {

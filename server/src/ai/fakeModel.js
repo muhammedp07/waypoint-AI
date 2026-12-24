@@ -5,23 +5,25 @@ import { AiError } from '../errors.js';
 const REQUEST_RE = /^Current local time: (\S+)\nOrigin: .*\nRequest: ([\s\S]*)$/;
 const USER_CHOSE_RE = /^User chose (\S+)$/i;
 const LOCAL_TIME_RE = /T(\d{2}):(\d{2})/;
+const DEFAULT_RADIUS_M = 5000;
+const MAX_RADIUS_M = 20000;
 
 const call = (name, args = {}) => ({ name, args });
 
-// The planner's own user message, plus every tool result returned since it.
+// The planner's own user message, plus every call made and tool result returned since it.
 function readTurn(contents) {
   for (let i = contents.length - 1; i >= 0; i -= 1) {
     const text = contents[i]?.parts?.find((p) => typeof p?.text === 'string')?.text;
     const match = typeof text === 'string' ? REQUEST_RE.exec(text) : null;
     if (!match) continue;
-    const results = contents
-      .slice(i + 1)
-      .flatMap((c) => c.parts ?? [])
+    const parts = contents.slice(i + 1).flatMap((c) => c.parts ?? []);
+    const calls = parts.filter((p) => p?.functionCall).map((p) => p.functionCall);
+    const results = parts
       .filter((p) => p?.functionResponse)
       .map((p) => ({ name: p.functionResponse.name, result: p.functionResponse.response?.result }));
-    return { nowIso: match[1], request: match[2].trim(), results };
+    return { nowIso: match[1], request: match[2].trim(), calls, results };
   }
-  return { nowIso: null, request: '', results: [] };
+  return { nowIso: null, request: '', calls: [], results: [] };
 }
 
 function refsOf(result) {
@@ -38,13 +40,25 @@ export function localTimePlus(nowIso, minutes) {
   return `${pad(Math.floor(total / 60))}:${pad(total % 60)}`;
 }
 
-function nextCall({ nowIso, request, results }) {
+const isError = (r) => Boolean(r?.result && typeof r.result === 'object' && !Array.isArray(r.result) && r.result.error);
+
+function nextCall({ nowIso, request, calls, results: allResults }) {
   const text = request.toLowerCase();
-  const step = results.length;
 
   if (text.includes('simulate timeout')) {
     throw new AiError('AI request timed out.', { status: 504, code: 'AI_TIMEOUT' });
   }
+
+  // Recover like the eval script (case 11): a failed nearby search is retried with a larger radius.
+  const last = allResults.at(-1);
+  const lastCall = calls.at(-1);
+  if (isError(last) && lastCall?.name === 'search_nearby_places') {
+    const radiusM = Math.min((lastCall.args?.radiusM ?? DEFAULT_RADIUS_M) * 2, MAX_RADIUS_M);
+    return call('search_nearby_places', { ...lastCall.args, radiusM });
+  }
+  // Rules below only count tool results that succeeded.
+  const results = allResults.filter((r) => !isError(r));
+  const step = results.length;
 
   const chose = USER_CHOSE_RE.exec(request);
   if (chose) {
