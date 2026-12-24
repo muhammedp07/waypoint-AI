@@ -16,6 +16,8 @@ import { planToWaypoints } from './nav/plan.js';
 const ST_JOHNS = { lat: 47.5615, lng: -52.7126 };
 const MAX_WAYPOINTS = 10;
 const MAX_STOPS = MAX_WAYPOINTS - 2;
+// No browser key (e.g. e2e tests): skip the map instead of loading Google's script without auth.
+const MAPS_BROWSER_KEY = import.meta.env.VITE_GOOGLE_MAPS_BROWSER_KEY;
 
 function formatKm(distanceM) {
   return Number.isFinite(distanceM) ? `${(distanceM / 1000).toFixed(1)} km` : '— km';
@@ -641,6 +643,7 @@ export default function App() {
           <label htmlFor="ask-ai-input"><b>Ask AI</b></label>
           <textarea
             id="ask-ai-input"
+            data-testid="ai-input"
             rows={3}
             value={aiText}
             onChange={(e) => setAiText(e.target.value)}
@@ -651,6 +654,7 @@ export default function App() {
             <button
               type="button"
               className="primary grow"
+              data-testid="ai-plan"
               disabled={aiBusy}
               onClick={handlePlan}
             >
@@ -664,15 +668,15 @@ export default function App() {
               )}
             </button>
           </div>
-          {aiError && <p className="error">{aiError}</p>}
+          {aiError && <p className="error" data-testid="ai-error">{aiError}</p>}
 
           {aiState?.status === 'failed' && (
-            <p className="error">AI planner unavailable - enter your stops manually</p>
+            <p className="error" data-testid="ai-unavailable">AI planner unavailable - enter your stops manually</p>
           )}
 
           {aiState?.status === 'needs_clarification' && (
-            <div className="result-box" style={{ marginTop: '8px' }}>
-              <p><b>{aiState.question}</b></p>
+            <div className="result-box" data-testid="ai-clarification" style={{ marginTop: '8px' }}>
+              <p data-testid="ai-question"><b>{aiState.question}</b></p>
               {aiState.enforcedBy === 'server' && (
                 <p className="muted" style={{ marginTop: '-4px', fontSize: '0.85em' }}>
                   Several places match - please pick one.
@@ -683,6 +687,7 @@ export default function App() {
                   <li key={opt.ref}>
                     <button
                       type="button"
+                      data-testid="ai-option"
                       disabled={aiBusy}
                       onClick={() => handlePlanAnswer(opt.ref)}
                     >
@@ -695,7 +700,7 @@ export default function App() {
           )}
 
           {activePlan && (
-            <div className="result-box" style={{ marginTop: '8px' }}>
+            <div className="result-box" data-testid="plan-review" style={{ marginTop: '8px' }}>
               {(aiState.plan?.demoInjected || (activePlan.stops ?? []).some((s) => s.demoInjected)) && (
                 <p className="muted" style={{ fontSize: '0.75rem', margin: '0 0 6px 0' }}>
                   Simulated injection (demo)
@@ -706,7 +711,7 @@ export default function App() {
                   <li key={`${stop.ref}-${idx}`} className="stop-item">
                     <div className="stop-header">
                       <span className="stop-badge">{idx + 1}</span>
-                      <span className="stop-label">{stop.label}</span>
+                      <span className="stop-label" data-testid="plan-stop">{stop.label}</span>
                     </div>
                     <div className="muted" style={{ fontSize: '0.85em', marginTop: '2px' }}>
                       <span
@@ -781,6 +786,7 @@ export default function App() {
                 </p>
               ) : (
                 <div
+                  data-testid="plan-conflict"
                   style={{
                     background: '#fef2f2',
                     border: '1px solid #fecaca',
@@ -799,6 +805,7 @@ export default function App() {
                         <li key={idx}>
                           <button
                             type="button"
+                            data-testid="plan-alternative"
                             disabled={aiBusy || confirmingPlan}
                             onClick={() => handleSelectAlternative(idx)}
                           >
@@ -816,6 +823,7 @@ export default function App() {
                 <button
                   type="button"
                   className="primary grow"
+                  data-testid="plan-confirm"
                   disabled={confirmingPlan || aiBusy}
                   onClick={handleConfirmPlan}
                 >
@@ -834,12 +842,12 @@ export default function App() {
         </section>
 
         <section>
-          <button onClick={requestLocation} disabled={locStatus === 'requesting'}>Use my location</button>
-          <p className="muted">{locMsg}</p>
-          {origin && <p className="point-label"><span className="dot dot-start" />Start: <b>{origin.label}</b></p>}
+          <button data-testid="use-location" onClick={requestLocation} disabled={locStatus === 'requesting'}>Use my location</button>
+          <p className="muted" data-testid="location-status">{locMsg}</p>
+          {origin && <p className="point-label" data-testid="start-label"><span className="dot dot-start" />Start: <b>{origin.label}</b></p>}
           <div className="row">
-            <input value={originText} onChange={(e) => setOriginText(e.target.value)} placeholder="Or type a start address" />
-            <button disabled={busy || originText.trim().length < 2} onClick={() => search('origin')}>Find</button>
+            <input data-testid="start-input" value={originText} onChange={(e) => setOriginText(e.target.value)} placeholder="Or type a start address" />
+            <button data-testid="start-find" disabled={busy || originText.trim().length < 2} onClick={() => search('origin')}>Find</button>
           </div>
         </section>
 
@@ -924,10 +932,10 @@ export default function App() {
 
         <section>
           <div className="row">
-            <input value={destText} onChange={(e) => setDestText(e.target.value)} placeholder="Destination" />
-            <button disabled={busy || destText.trim().length < 2} onClick={() => search('dest')}>Find</button>
+            <input data-testid="dest-input" value={destText} onChange={(e) => setDestText(e.target.value)} placeholder="Destination" />
+            <button data-testid="dest-find" disabled={busy || destText.trim().length < 2} onClick={() => search('dest')}>Find</button>
           </div>
-          {dest && <p className="point-label"><span className="dot dot-dest" />Destination: <b>{dest.label}</b></p>}
+          {dest && <p className="point-label" data-testid="dest-label"><span className="dot dot-dest" />Destination: <b>{dest.label}</b></p>}
         </section>
 
         {candidates && (
@@ -936,16 +944,16 @@ export default function App() {
               <p className="muted">Which one did you mean?</p>
               <button type="button" className="link-btn" onClick={() => setCandidates(null)}>Cancel</button>
             </div>
-            <ul className="cands">
+            <ul className="cands" data-testid="candidates">
               {candidates.items.map((c, idx) => (
-                <li key={c.id ?? `${c.label}-${idx}`}><button onClick={() => pick(c)}>{c.label}</button></li>
+                <li key={c.id ?? `${c.label}-${idx}`}><button data-testid="candidate" onClick={() => pick(c)}>{c.label}</button></li>
               ))}
             </ul>
           </section>
         )}
 
         <div className="row route-actions">
-          <button className="primary grow" disabled={busy || !origin || !dest} onClick={go}>Get route</button>
+          <button className="primary grow" data-testid="get-route" disabled={busy || !origin || !dest} onClick={go}>Get route</button>
           <button
             type="button"
             disabled={busy || saving || !route || !routeWaypoints || !routeIdempotencyKey}
@@ -955,11 +963,11 @@ export default function App() {
           </button>
         </div>
 
-        {saveStatus === 'saved' && <p className="saved-msg">Trip saved to history.</p>}
+        {saveStatus === 'saved' && <p className="saved-msg" data-testid="trip-saved">Trip saved to history.</p>}
 
         {route && (
           <div className="result-box">
-            <p className="result">
+            <p className="result" data-testid="route-summary">
               {formatRouteKm(route)} · {formatRouteMin(route)}
             </p>
             {route.legs?.length > 0 && (
@@ -1143,11 +1151,11 @@ export default function App() {
           {historyLoading ? (
             <p className="muted">Loading history...</p>
           ) : history.length === 0 ? (
-            <p className="muted">No saved trips yet.</p>
+            <p className="muted" data-testid="history-empty">No saved trips yet.</p>
           ) : (
-            <ul className="history-list">
+            <ul className="history-list" data-testid="history-list">
               {history.map((trip) => (
-                <li key={trip.id} className="history-item">
+                <li key={trip.id} className="history-item" data-testid="history-item">
                   <div className="history-main">
                     <span className="history-date">{formatDate(trip.createdAt)}</span>
                     <span className="history-route">{tripSummaryLabel(trip)}</span>
@@ -1156,6 +1164,7 @@ export default function App() {
                   <button
                     type="button"
                     className="danger-outline"
+                    data-testid="history-delete"
                     disabled={deletingId === trip.id || clearingAll}
                     onClick={() => handleDeleteTrip(trip.id)}
                   >
@@ -1190,7 +1199,12 @@ export default function App() {
             {rerouteToast}
           </div>
         )}
-        <APIProvider apiKey={import.meta.env.VITE_GOOGLE_MAPS_BROWSER_KEY}>
+        {!MAPS_BROWSER_KEY ? (
+          <p className="error" data-testid="map-unavailable" style={{ padding: '16px' }}>
+            Map unavailable: no Google Maps browser key is set.
+          </p>
+        ) : (
+        <APIProvider apiKey={MAPS_BROWSER_KEY}>
           <GoogleMap
             defaultCenter={ST_JOHNS}
             defaultZoom={12}
@@ -1282,6 +1296,7 @@ export default function App() {
             />
           </GoogleMap>
         </APIProvider>
+        )}
       </div>
     </div>
   );

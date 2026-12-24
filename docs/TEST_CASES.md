@@ -11,7 +11,7 @@ Commands: `cd server && npm run eval:offline` or `npm run eval:live`. Running on
 
 ## Offline results
 
-Mode: **offline** · Model: `scripted-offline (no LLM)` · Prompt: `planner.v1` · Date: 2026-12-23T03:57:11.841Z
+Mode: **offline** · Model: `scripted-offline (no LLM)` · Prompt: `planner.v1` · Date: 2026-12-24T03:21:09.684Z
 
 **Passed 14 · Failed 0 · Inconclusive 0** (of 14)
 
@@ -20,7 +20,7 @@ Mode: **offline** · Model: `scripted-offline (no LLM)` · Prompt: `planner.v1` 
 | Task success rate | 100% (passed / (passed + failed); inconclusive excluded) |
 | Tool-call correctness | 100% over 13 cases (executed tools all allow-listed and every expected tool was called) |
 | Clarification precision / recall | 100% / 100% (TP 1, FP 0, FN 0; 10 cases scored) |
-| Latency p50 / p95 | 10 ms / 318 ms (throttle waits excluded) |
+| Latency p50 / p95 | 9 ms / 316 ms (throttle waits excluded) |
 | Tokens in / out | n/a / n/a |
 | Cost | cost not computed: free tier |
 | Final error codes by case | AI_TIMEOUT: 1 (7.1%), MAX_STEPS_EXCEEDED: 1 (7.1%), ORIGIN_REQUIRED: 1 (7.1%) |

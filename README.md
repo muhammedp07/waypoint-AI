@@ -33,10 +33,12 @@ cd server && npm test               # unit + API tests (stubbed maps, model and 
 cd server && npm run eval:offline   # 14 scripted eval cases through the real API; exits 1 on any failure
 cd server && npm run eval:live      # same cases against Gemini (needs GEMINI_API_KEY; 4 s pause between cases)
 cd client && npm test && npm run build
+cd e2e && npm install && npx playwright install chromium && npm test   # browser journeys; needs `docker compose up -d` (db)
 ```
 
 - Eval cases cover ambiguity, ordering, deadlines, malformed tool output, hallucination, prompt injection (place data and user text), timeouts, provider outages, location denial, typos and mid-trip changes. Results, metrics (task success, tool-call correctness, clarification precision/recall, p50/p95 latency, tokens) and the model id are in [docs/TEST_CASES.md](docs/TEST_CASES.md). Live results are recorded as they came back, failures included.
-- CI (`.github/workflows/ci.yml`) runs server tests, the offline eval, client tests and the client build on every push and pull request. It needs no secrets.
+- E2E (`e2e/`, Playwright, Chromium) drives the real client and server through four journeys: location denied with typed addresses, AI clarification then confirm and delete, a deadline conflict with alternatives, and an AI outage. The server runs with test-only fakes (`MAPS_PROVIDER=fake`, `AI_PROVIDER=fake`) on ports 3101/4174, so no Google or Gemini calls and no browser key are needed; only Postgres is real.
+- CI (`.github/workflows/ci.yml`) runs server tests, the offline eval, client tests, the client build and the e2e suite (against a `postgres:16` service) on every push and pull request. It needs no secrets. On e2e failure the HTML report is uploaded as an artifact.
 - Nothing in `npm test` or `eval:offline` calls a paid API.
 
 ## Implemented so far

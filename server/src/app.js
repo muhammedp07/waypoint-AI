@@ -13,6 +13,7 @@ import { createRequireSession, createSessionHandler, defaultSessionStore } from 
 import { config } from './config.js';
 import { ProviderError } from './errors.js';
 import { createGeminiAdapter } from './ai/gemini.js';
+import { createFakeModel } from './ai/fakeModel.js';
 import { buildToolRegistry } from './ai/tools.js';
 import * as plannerPromptV1 from './ai/prompts/planner.v1.js';
 import { createPlanner } from './ai/planner.js';
@@ -102,19 +103,28 @@ export function createPendingStore({ ttlMs = PENDING_PLAN_TTL_MS } = {}) {
   };
 }
 
+function createDefaultModel() {
+  if (config.AI_PROVIDER === 'fake') {
+    console.log('[fake] AI provider in use');
+    return createFakeModel();
+  }
+  if (!config.GEMINI_API_KEY || !config.GEMINI_MODEL) return null;
+  return createGeminiAdapter({
+    apiKey: config.GEMINI_API_KEY,
+    model: config.GEMINI_MODEL,
+    timeoutMs: config.AI_TIMEOUT_MS,
+  });
+}
+
 function createDefaultPlanner(mapsProvider) {
-  if (!config.GEMINI_API_KEY || !config.GEMINI_MODEL) {
+  const model = createDefaultModel();
+  if (!model) {
     return {
       async run() {
         return { status: 'failed', fallback: 'manual_entry', code: 'AI_NOT_CONFIGURED' };
       },
     };
   }
-  const model = createGeminiAdapter({
-    apiKey: config.GEMINI_API_KEY,
-    model: config.GEMINI_MODEL,
-    timeoutMs: config.AI_TIMEOUT_MS,
-  });
   const tools = buildToolRegistry({ maps: mapsProvider });
   return createPlanner({
     model,
