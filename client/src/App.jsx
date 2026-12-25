@@ -5,13 +5,21 @@ import {
   deleteTrip,
   ensureSession,
   geocode,
+  getHealthFlags,
   getRoute,
   getTrip,
   listTrips,
   saveTrip,
 } from './api.js';
 import { useNavigation } from './nav/useNavigation.js';
-import { alternativeOptionLabel, placeTypeLabel, planToWaypoints } from './nav/plan.js';
+import {
+  alternativeOptionLabel,
+  arrivalLine,
+  placeShortLabel,
+  placeTypeLabel,
+  planToWaypoints,
+  tripRouteNames,
+} from './nav/plan.js';
 
 const ST_JOHNS = { lat: 47.5615, lng: -52.7126 };
 const MAX_WAYPOINTS = 10;
@@ -95,7 +103,7 @@ async function postPlanApi(path, body, extraHeaders = {}) {
   return data;
 }
 
-function Spinner() {
+function Spinner({ label = 'Loading' }) {
   return (
     <svg
       width="16"
@@ -104,7 +112,7 @@ function Spinner() {
       fill="none"
       stroke="currentColor"
       strokeWidth="3"
-      aria-label="Loading"
+      aria-label={label}
       style={{ verticalAlign: 'middle', marginRight: '6px' }}
     >
       <circle cx="12" cy="12" r="9" opacity="0.25" />
@@ -122,11 +130,8 @@ function Spinner() {
   );
 }
 
-const CHECK_TONES = {
-  ok: { background: '#dcfce7', color: '#166534' },
-  bad: { background: '#fee2e2', color: '#991b1b' },
-  unknown: { background: '#f3f4f6', color: '#374151' },
-};
+// Every badge carries an icon and text; colour is never the only signal.
+const TONE_ICON = { ok: '✓', bad: '✗', unknown: '?', info: '' };
 const PARKING_CHECK = {
   verified: ['ok', 'verified'],
   not_available: ['bad', 'not available'],
@@ -135,40 +140,43 @@ const PARKING_CHECK = {
 
 function CheckBadge({ tone, testId, children }) {
   return (
-    <span
-      data-testid={testId}
-      style={{ display: 'inline-block', padding: '1px 6px', borderRadius: '10px', fontSize: '0.78rem', ...CHECK_TONES[tone] }}
-    >
+    <span data-testid={testId} className={`badge badge-${tone}`}>
+      {TONE_ICON[tone] && <span aria-hidden="true">{TONE_ICON[tone]}</span>}
       {children}
     </span>
   );
 }
 
-// Facts the server verified at this stop's computed arrival time. Unknown is shown as unknown, never as met.
-function StopChecks({ checks }) {
-  if (!checks) return null;
+// One row of badges per stop: role, time, type, then facts the server verified at this stop's
+// computed arrival time. Unknown is shown as unknown, never as met.
+function StopBadges({ stop }) {
+  const checks = stop.checks ?? {};
   const parking = PARKING_CHECK[checks.accessibleParking];
-  const detourTone = { within: 'ok', over: 'bad' }[checks.detourLimit] ?? 'unknown';
+  const detourTone = { within: 'ok', over: 'bad' }[checks.detourLimit] ?? 'info';
   const hours = {
     open: ['ok', `Open at arrival${checks.arrivalAt ? ` (${formatTime(checks.arrivalAt)})` : ''}`],
     closed: ['bad', 'Closed at arrival'],
     unknown: ['unknown', 'Hours unknown'],
   }[checks.openAtArrival];
+  const type = placeTypeLabel(stop.primaryType);
   return (
     <>
-      {(parking || hours || Number.isFinite(checks.detourKm)) && (
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '2px' }}>
-          {parking && (
-            <CheckBadge tone={parking[0]} testId="stop-parking">♿ Accessible parking: {parking[1]}</CheckBadge>
-          )}
-          {hours && <CheckBadge tone={hours[0]} testId="stop-hours">{hours[1]}</CheckBadge>}
-          {Number.isFinite(checks.detourKm) && (
-            <CheckBadge tone={detourTone} testId="stop-detour">+{checks.detourKm.toFixed(1)} km detour</CheckBadge>
-          )}
-        </div>
-      )}
+      <div className="badge-row">
+        <span className={`badge ${stop.required ? 'badge-required' : 'badge-info'}`}>
+          {stop.required ? 'Required' : 'Optional'}
+        </span>
+        <span className="badge badge-info">{stop.durationMin > 0 ? `${stop.durationMin} min stop` : 'Destination'}</span>
+        {type && <span className="badge badge-info" data-testid="stop-type">{type}</span>}
+        {parking && (
+          <CheckBadge tone={parking[0]} testId="stop-parking">♿ Accessible parking: {parking[1]}</CheckBadge>
+        )}
+        {hours && <CheckBadge tone={hours[0]} testId="stop-hours">{hours[1]}</CheckBadge>}
+        {Number.isFinite(checks.detourKm) && (
+          <CheckBadge tone={detourTone} testId="stop-detour">↪ +{checks.detourKm.toFixed(1)} km detour</CheckBadge>
+        )}
+      </div>
       {checks.unverifiable?.length > 0 && (
-        <p className="muted" data-testid="stop-unverifiable" style={{ margin: '2px 0 0', fontSize: '0.78rem' }}>
+        <p className="muted small" data-testid="stop-unverifiable">
           Can&apos;t be verified from map data: {checks.unverifiable.join(', ')}
         </p>
       )}
@@ -227,12 +235,17 @@ function toTripStop(place) {
 }
 
 function tripSummaryLabel(trip) {
-  if (Array.isArray(trip.stops) && trip.stops.length > 0) {
-    const first = trip.stops[0].label;
-    const last = trip.stops[trip.stops.length - 1].label;
-    return trip.stops.length > 1 ? `${first} → ${last}` : first;
-  }
+  if (Array.isArray(trip.stops) && trip.stops.length > 0) return tripRouteNames(trip.stops);
   return trip.stopsLoading ? 'Loading stops...' : 'Route unavailable';
+}
+
+function Chip({ tone = 'info', icon, testId, children }) {
+  return (
+    <span className={`chip chip-${tone}`} data-testid={testId}>
+      {icon && <span aria-hidden="true">{icon}</span>}
+      {children}
+    </span>
+  );
 }
 
 function waypointShortName(index, total) {
@@ -297,7 +310,12 @@ export default function App() {
   const [routeWaypoints, setRouteWaypoints] = useState(null);
   const [routeIdempotencyKey, setRouteIdempotencyKey] = useState(null);
   const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
+  // Which request is running ('find-origin' | 'find-stop' | 'find-dest' | 'route'), so only its button spins.
+  const [busyAction, setBusyAction] = useState(null);
+  const busy = busyAction !== null;
+  const [flags, setFlags] = useState(null);
+  const [tripOpen, setTripOpen] = useState(true);
+  const [viewingTripId, setViewingTripId] = useState(null);
 
   const [saving, setSaving] = useState(false);
   const [saveStatus, setSaveStatus] = useState('idle'); // idle|saved
@@ -358,6 +376,16 @@ export default function App() {
     setRouteIdempotencyKey(null);
     setSaveStatus('idle');
   }
+
+  useEffect(() => {
+    let cancelled = false;
+    getHealthFlags().then((f) => {
+      if (!cancelled) setFlags(f);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -437,7 +465,7 @@ export default function App() {
     const text = target === 'origin' ? originText : target === 'stop' ? stopText : destText;
     setError('');
     setCandidates(null);
-    setBusy(true);
+    setBusyAction(`find-${target}`);
     try {
       const items = await geocode(text, origin);
       if (!items.length) setError('No matching places found. Try a more specific address.');
@@ -445,7 +473,7 @@ export default function App() {
     } catch (e) {
       setError(e.message);
     } finally {
-      setBusy(false);
+      setBusyAction(null);
     }
   }
 
@@ -485,7 +513,7 @@ export default function App() {
     setRerouteToast(null);
     const waypoints = [origin, ...stops, dest];
     setError('');
-    setBusy(true);
+    setBusyAction('route');
     setSaveStatus('idle');
     try {
       const result = await getRoute(waypoints);
@@ -496,7 +524,30 @@ export default function App() {
       clearRoute();
       setError(e.message);
     } finally {
-      setBusy(false);
+      setBusyAction(null);
+    }
+  }
+
+  // Show a saved trip on the map: its stored stops, with a freshly computed route.
+  async function handleViewTrip(trip) {
+    const tripStops = (trip.stops ?? []).filter((s) => Number.isFinite(s.lat) && Number.isFinite(s.lon));
+    if (tripStops.length < 2 || viewingTripId) return;
+    setHistoryError('');
+    setViewingTripId(trip.id);
+    nav.stop();
+    setRerouteToast(null);
+    const waypoints = tripStops.map((s) => ({ lat: s.lat, lon: s.lon, label: s.label }));
+    try {
+      const fetched = await getRoute(waypoints);
+      setRoute(fetched);
+      setRouteWaypoints(waypoints);
+      // Already saved: no idempotency key, so "Save trip" stays off for it.
+      setRouteIdempotencyKey(null);
+      setSaveStatus('idle');
+    } catch (e) {
+      setHistoryError(e.message);
+    } finally {
+      setViewingTripId(null);
     }
   }
 
@@ -741,689 +792,683 @@ export default function App() {
     error: 'Could not read GPS location. You can try again or simulate the drive instead.',
   }[nav.status];
 
+  // The Trip card folds into "Edit manually" while an AI plan is under review, and reopens after.
+  const planShowing = Boolean(activePlan);
+  useEffect(() => {
+    setTripOpen(!planShowing);
+  }, [planShowing]);
+
+  const simulating = (isNavigating || nav.status === 'arrived') && navSource === 'simulated';
+  const demoFlags = [
+    flags?.demoInjection ? 'injection' : null,
+    flags?.demoFailTool ? `fail ${flags.demoFailTool}` : null,
+    flags?.mapsProvider === 'fake' ? 'fake maps' : null,
+    flags?.aiProvider === 'fake' ? 'fake AI' : null,
+  ].filter(Boolean);
+
+  // One polite live region for status and errors, so screen readers hear what changed.
+  const liveMessage =
+    aiError ||
+    error ||
+    historyError ||
+    (aiBusy ? 'Planning, usually 3 to 10 seconds' : '') ||
+    (busyAction === 'route' ? 'Getting route' : '') ||
+    (busyAction?.startsWith('find') ? 'Finding places' : '') ||
+    (aiState?.status === 'needs_clarification' ? aiState.question : '') ||
+    (activePlan ? 'Plan ready for review' : '') ||
+    (saveStatus === 'saved' ? 'Trip saved to history' : '');
+
+  const planArrival = activePlan ? arrivalLine(activePlan.feasibility, formatTime) : '';
+  const planFeasible = Boolean(activePlan?.feasibility?.feasible);
+  const showPlanConflict = Boolean(activePlan) && (!planFeasible || constraintConflicts.length > 0);
+  const planLegNames = activePlan ? ['Start', ...(activePlan.stops ?? []).map((s) => placeShortLabel(s).name)] : [];
+
+  function findButton(target, testId, disabled) {
+    const running = busyAction === `find-${target}`;
+    return (
+      <button
+        type="button"
+        data-testid={testId}
+        disabled={running || disabled}
+        onClick={() => search(target)}
+      >
+        {running ? (
+          <>
+            <Spinner label="Finding" />
+            Finding…
+          </>
+        ) : (
+          'Find'
+        )}
+      </button>
+    );
+  }
+
   return (
-    <div className="app">
-      <aside className="panel">
-        <h1>Hariat Nav</h1>
-
-        <section>
-          <label htmlFor="ask-ai-input"><b>Ask AI</b></label>
-          <textarea
-            id="ask-ai-input"
-            data-testid="ai-input"
-            rows={3}
-            value={aiText}
-            onChange={(e) => setAiText(e.target.value)}
-            placeholder="e.g. Drive to Avalon Mall, grab gas first, arrive by 4:30 PM"
-            style={{ width: '100%', boxSizing: 'border-box', marginTop: '6px', marginBottom: '6px' }}
-          />
-          <div className="row">
-            <button
-              type="button"
-              className="primary grow"
-              data-testid="ai-plan"
-              disabled={aiBusy}
-              onClick={handlePlan}
-            >
-              {aiBusy ? (
-                <>
-                  <Spinner />
-                  Planning...
-                </>
-              ) : (
-                'Plan'
-              )}
-            </button>
-          </div>
-          {aiError && <p className="error" data-testid="ai-error">{aiError}</p>}
-
-          {aiState?.status === 'failed' && (
-            <p className="error" data-testid="ai-unavailable">AI planner unavailable - enter your stops manually</p>
+    <div className="shell">
+      <header className="topbar">
+        <span className="brand">
+          <img src="/favicon.svg" alt="" width="20" height="20" />
+          Waypoint AI
+        </span>
+        <div className="chips" aria-label="Status">
+          {route && (route.trafficAware ? (
+            <Chip tone="ok" icon="🚦" testId="chip-traffic">Traffic-aware ETA (Google)</Chip>
+          ) : (
+            <Chip tone="info" icon="ℹ" testId="chip-traffic">Free-flow ETA (no live traffic)</Chip>
+          ))}
+          {simulating && <Chip tone="info" icon="▶" testId="chip-simulated">Simulated drive</Chip>}
+          {demoFlags.length > 0 && (
+            <Chip tone="warn" icon="⚠" testId="chip-demo">Demo mode: {demoFlags.join(', ')}</Chip>
           )}
+        </div>
+      </header>
 
-          {aiState?.status === 'needs_clarification' && (
-            <div className="result-box" data-testid="ai-clarification" style={{ marginTop: '8px' }}>
-              <p data-testid="ai-question"><b>{aiState.question}</b></p>
-              {aiState.enforcedBy === 'server' && (
-                <p className="muted" style={{ marginTop: '-4px', fontSize: '0.85em' }}>
-                  Several places match - please pick one.
-                </p>
-              )}
-              <ul className="cands">
-                {(aiState.options ?? []).map((opt) => (
-                  <li key={opt.ref}>
+      <div className="app">
+        <aside className="panel" aria-label="Trip planner">
+          <div className="sr-only" aria-live="polite" data-testid="live-status">{liveMessage}</div>
+
+          {/* ① Ask AI */}
+          <section className="card" aria-labelledby="ask-ai-title">
+            <h2 id="ask-ai-title" className="card-title">
+              <span className="step" aria-hidden="true">1</span> Ask AI
+            </h2>
+            <label htmlFor="ask-ai-input" className="field-label">Describe your trip</label>
+            <textarea
+              id="ask-ai-input"
+              data-testid="ai-input"
+              rows={3}
+              value={aiText}
+              onChange={(e) => setAiText(e.target.value)}
+              placeholder="e.g. Drive to Avalon Mall, grab gas first, arrive by 4:30 PM"
+            />
+            <div className="row">
+              <button
+                type="button"
+                className="primary grow"
+                data-testid="ai-plan"
+                disabled={aiBusy}
+                onClick={handlePlan}
+              >
+                {aiBusy ? (
+                  <>
+                    <Spinner label="Planning" />
+                    Planning… usually 3-10 s
+                  </>
+                ) : (
+                  'Plan'
+                )}
+              </button>
+            </div>
+            {aiError && <p className="error" data-testid="ai-error">{aiError}</p>}
+
+            {aiState?.status === 'failed' && (
+              <p className="error" data-testid="ai-unavailable">AI planner unavailable - enter your stops manually</p>
+            )}
+
+            {aiState?.status === 'needs_clarification' && (
+              <div className="result-box" data-testid="ai-clarification">
+                <p data-testid="ai-question"><b>{aiState.question}</b></p>
+                {aiState.enforcedBy === 'server' && (
+                  <p className="muted small">Several places match - please pick one.</p>
+                )}
+                <ul className="cands">
+                  {(aiState.options ?? []).map((opt) => (
+                    <li key={opt.ref}>
+                      <button
+                        type="button"
+                        data-testid="ai-option"
+                        disabled={aiBusy}
+                        onClick={() => handlePlanAnswer(opt.ref)}
+                      >
+                        {opt.label}{opt.address && opt.address !== opt.label ? ` — ${opt.address}` : ''}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {activePlan && (
+              <div className="result-box review" data-testid="plan-review">
+                {(aiState.plan?.demoInjected || (activePlan.stops ?? []).some((s) => s.demoInjected)) && (
+                  <p className="muted small">⚠ Simulated injection (demo)</p>
+                )}
+                <ul className="stops-list">
+                  {(activePlan.stops ?? []).map((stop, idx) => {
+                    const short = placeShortLabel(stop);
+                    return (
+                      <li key={`${stop.ref}-${idx}`} className="stop-item">
+                        <div className="stop-header">
+                          <span className="stop-badge" aria-hidden="true">{idx + 1}</span>
+                          <span className="stop-label" title={short.title}>
+                            <span data-testid="plan-stop">{short.name}</span>
+                            {short.street && <span className="stop-street"> · {short.street}</span>}
+                          </span>
+                        </div>
+                        <StopBadges stop={stop} />
+                        {stop.injectionSuspected && (
+                          <p role="note" className="note-warn">
+                            ⚠ Untrusted text removed from this place&apos;s description
+                          </p>
+                        )}
+                        {selectedAltIndex === null && Array.isArray(stop.alternatives) && stop.alternatives.length > 0 && (
+                          <select
+                            aria-label={`Change stop ${idx + 1}: ${stop.label}`}
+                            value=""
+                            disabled={aiBusy || confirmingPlan || swappingStopIndex !== null}
+                            onChange={(e) => {
+                              if (e.target.value) handleSwapStop(idx, e.target.value);
+                            }}
+                          >
+                            <option value="">
+                              {swappingStopIndex === idx ? 'Updating…' : 'Change'}
+                            </option>
+                            {stop.alternatives.map((alt) => (
+                              <option key={alt.ref} value={alt.ref}>
+                                {alternativeOptionLabel(alt)}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+
+                {selectedAltIndex === null && (activePlan.constraints?.swaps ?? []).map((sw, idx) => (
+                  <p key={idx} className="muted small" data-testid="constraint-swap">
+                    ↔ Swapped {sw.from} → {sw.to} to meet: {sw.reason}
+                  </p>
+                ))}
+                {selectedAltIndex === null && (activePlan.constraints?.warnings ?? []).map((warning, idx) => (
+                  <p key={idx} className="note-warn" data-testid="constraint-warning">⚠ {warning}</p>
+                ))}
+
+                {activePlan.route?.legs?.length > 0 && (
+                  <ul className="legs" data-testid="plan-legs">
+                    {activePlan.route.legs.map((leg, i) => (
+                      <li key={i}>
+                        <span>{planLegNames[i] ?? `Point ${i + 1}`} → {planLegNames[i + 1] ?? `Point ${i + 2}`}</span>
+                        <span>{formatRouteKm(leg)} · {formatRouteMin(leg)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
+                {!showPlanConflict && planArrival && (
+                  <p className="arrival" data-testid="plan-arrival">✓ {planArrival}</p>
+                )}
+                {showPlanConflict && (
+                  <div data-testid="plan-conflict" className="conflict-box">
+                    {planFeasible && planArrival && <p data-testid="plan-arrival">{planArrival}</p>}
+                    {constraintConflicts.map((reason, idx) => (
+                      <p key={`c${idx}`}>✗ {reason}</p>
+                    ))}
+                    {(activePlan.feasibility?.reasons ?? []).map((reason, idx) => (
+                      <p key={idx}>✗ {reason}</p>
+                    ))}
+                    {aiState.plan?.alternatives?.length > 0 && (
+                      <ul className="cands">
+                        {aiState.plan.alternatives.map((alt, idx) => (
+                          <li key={idx}>
+                            <button
+                              type="button"
+                              data-testid="plan-alternative"
+                              disabled={aiBusy || confirmingPlan}
+                              onClick={() => handleSelectAlternative(idx)}
+                            >
+                              Drop {alt.droppedStop?.label ?? 'stop'} ({alt.totalMin} min
+                              {alt.feasible ? ', feasible' : `, ${Math.abs(alt.slackMin ?? 0)} min late`})
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+
+                <div className="row">
+                  <button
+                    type="button"
+                    className="primary grow"
+                    data-testid="plan-confirm"
+                    disabled={confirmingPlan || aiBusy}
+                    onClick={handleConfirmPlan}
+                  >
+                    {confirmingPlan ? (
+                      <>
+                        <Spinner label="Confirming" />
+                        Confirming…
+                      </>
+                    ) : (
+                      'Confirm'
+                    )}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {aiTrace && <AgentTrace key={aiTrace.seq} data={aiTrace} />}
+          </section>
+
+          {/* ② Trip (manual entry) */}
+          <details
+            className="card"
+            open={tripOpen}
+            onToggle={(e) => setTripOpen(e.currentTarget.open)}
+          >
+            <summary className="card-title">
+              <span className="step" aria-hidden="true">2</span> {planShowing ? 'Edit manually' : 'Trip'}
+            </summary>
+
+            <div className="card-body">
+              <div className="field">
+                <button type="button" data-testid="use-location" onClick={requestLocation} disabled={locStatus === 'requesting'}>
+                  📍 Use my location
+                </button>
+                <p className="muted" data-testid="location-status">{locMsg}</p>
+                {origin && <p className="point-label" data-testid="start-label"><span className="dot dot-start" aria-hidden="true" />Start: <b>{origin.label}</b></p>}
+                <label htmlFor="start-input" className="field-label">Start address</label>
+                <div className="row">
+                  <input id="start-input" data-testid="start-input" value={originText} onChange={(e) => setOriginText(e.target.value)} placeholder="Or type a start address" />
+                  {findButton('origin', 'start-find', originText.trim().length < 2)}
+                </div>
+              </div>
+
+              <div className="field stops-section">
+                <span className="field-label">Stops</span>
+                {stops.length > 0 && (
+                  <ul className="stops-list">
+                    {stops.map((stop, idx) => (
+                      <li key={stop._key ?? `${stop.id ?? stop.label}-${idx}`} className="stop-item">
+                        <div className="stop-header">
+                          <span className="stop-badge" aria-hidden="true">{idx + 1}</span>
+                          <span className="stop-label">{stop.label}</span>
+                        </div>
+                        <div className="stop-actions">
+                          <button type="button" disabled={busy || idx === 0} onClick={() => moveStop(idx, -1)} aria-label={`Move stop ${idx + 1} up`}>
+                            ↑ Up
+                          </button>
+                          <button type="button" disabled={busy || idx === stops.length - 1} onClick={() => moveStop(idx, 1)} aria-label={`Move stop ${idx + 1} down`}>
+                            ↓ Down
+                          </button>
+                          <button type="button" disabled={busy} onClick={() => removeStop(idx)} aria-label={`Remove stop ${idx + 1}`}>
+                            Remove
+                          </button>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
+                {addingStop ? (
+                  <div className="add-stop-box">
+                    <label htmlFor="stop-input" className="field-label">Stop address</label>
+                    <div className="row">
+                      <input id="stop-input" value={stopText} onChange={(e) => setStopText(e.target.value)} placeholder="Stop address" />
+                      {findButton('stop', undefined, stopText.trim().length < 2)}
+                    </div>
                     <button
                       type="button"
-                      data-testid="ai-option"
-                      disabled={aiBusy}
-                      onClick={() => handlePlanAnswer(opt.ref)}
+                      className="link-btn"
+                      onClick={() => {
+                        setAddingStop(false);
+                        setStopText('');
+                        if (candidates?.target === 'stop') setCandidates(null);
+                      }}
                     >
-                      {opt.label}{opt.address && opt.address !== opt.label ? ` — ${opt.address}` : ''}
+                      Cancel stop
                     </button>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={busy || stops.length >= MAX_STOPS}
+                    onClick={() => {
+                      setAddingStop(true);
+                      setError('');
+                    }}
+                  >
+                    + Add stop
+                  </button>
+                )}
+                {stops.length >= MAX_STOPS && (
+                  <p className="muted">Maximum of {MAX_STOPS} intermediate stops reached.</p>
+                )}
+              </div>
 
-          {activePlan && (
-            <div className="result-box" data-testid="plan-review" style={{ marginTop: '8px' }}>
-              {(aiState.plan?.demoInjected || (activePlan.stops ?? []).some((s) => s.demoInjected)) && (
-                <p className="muted" style={{ fontSize: '0.75rem', margin: '0 0 6px 0' }}>
-                  Simulated injection (demo)
-                </p>
+              <div className="field">
+                <label htmlFor="dest-input" className="field-label">Destination</label>
+                <div className="row">
+                  <input id="dest-input" data-testid="dest-input" value={destText} onChange={(e) => setDestText(e.target.value)} placeholder="Destination" />
+                  {findButton('dest', 'dest-find', destText.trim().length < 2)}
+                </div>
+                {dest && <p className="point-label" data-testid="dest-label"><span className="dot dot-dest" aria-hidden="true" />Destination: <b>{dest.label}</b></p>}
+              </div>
+
+              {candidates && (
+                <div className="field">
+                  <div className="row cands-header">
+                    <p className="muted">Which one did you mean?</p>
+                    <button type="button" className="link-btn" onClick={() => setCandidates(null)}>Cancel</button>
+                  </div>
+                  <ul className="cands" data-testid="candidates">
+                    {candidates.items.map((c, idx) => (
+                      <li key={c.id ?? `${c.label}-${idx}`}><button type="button" data-testid="candidate" onClick={() => pick(c)}>{c.label}</button></li>
+                    ))}
+                  </ul>
+                </div>
               )}
-              <ul className="stops-list">
-                {(activePlan.stops ?? []).map((stop, idx) => (
-                  <li key={`${stop.ref}-${idx}`} className="stop-item">
-                    <div className="stop-header">
-                      <span className="stop-badge">{idx + 1}</span>
-                      <span className="stop-label" data-testid="plan-stop">{stop.label}</span>
-                    </div>
-                    <div className="muted" style={{ fontSize: '0.85em', marginTop: '2px' }}>
-                      <span
-                        style={{
-                          display: 'inline-block',
-                          padding: '1px 6px',
-                          borderRadius: '10px',
-                          marginRight: '6px',
-                          background: stop.required ? '#dbeafe' : '#f3f4f6',
-                          color: stop.required ? '#1d4ed8' : '#374151',
-                        }}
-                      >
-                        {stop.required ? 'required' : 'optional'}
-                      </span>
-                      {stop.durationMin > 0 ? `${stop.durationMin} min` : 'Destination'}
-                      {placeTypeLabel(stop.primaryType) && (
-                        <span data-testid="stop-type"> · {placeTypeLabel(stop.primaryType)}</span>
-                      )}
-                    </div>
-                    <StopChecks checks={stop.checks} />
-                    {stop.injectionSuspected && (
-                      <div
-                        role="note"
-                        style={{
-                          display: 'inline-block',
-                          marginTop: '4px',
-                          padding: '2px 8px',
-                          borderRadius: '10px',
-                          fontSize: '0.78rem',
-                          background: '#fef3c7',
-                          border: '1px solid #fcd34d',
-                          color: '#92400e',
-                        }}
-                      >
-                        Untrusted text removed from this place&apos;s description
-                      </div>
-                    )}
-                    {selectedAltIndex === null && Array.isArray(stop.alternatives) && stop.alternatives.length > 0 && (
-                      <div style={{ marginTop: '4px' }}>
-                        <select
-                          aria-label={`Change stop ${idx + 1}: ${stop.label}`}
-                          value=""
-                          disabled={aiBusy || confirmingPlan || swappingStopIndex !== null}
-                          onChange={(e) => {
-                            if (e.target.value) handleSwapStop(idx, e.target.value);
-                          }}
-                          style={{ width: '100%', padding: '4px 6px', fontSize: '0.82rem' }}
-                        >
-                          <option value="">
-                            {swappingStopIndex === idx ? 'Updating...' : 'Change'}
-                          </option>
-                          {stop.alternatives.map((alt) => (
-                            <option key={alt.ref} value={alt.ref}>
-                              {alternativeOptionLabel(alt)}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    )}
-                  </li>
-                ))}
-              </ul>
 
-              {selectedAltIndex === null && (activePlan.constraints?.swaps ?? []).map((sw, idx) => (
-                <p key={idx} className="muted" data-testid="constraint-swap" style={{ fontSize: '0.8rem', margin: '6px 0 0' }}>
-                  Swapped {sw.from} → {sw.to} to meet: {sw.reason}
-                </p>
-              ))}
-              {selectedAltIndex === null && (activePlan.constraints?.warnings ?? []).map((warning, idx) => (
-                <p key={idx} data-testid="constraint-warning" style={{ color: '#92400e', fontSize: '0.8rem', margin: '4px 0 0' }}>
-                  ⚠ {warning}
-                </p>
-              ))}
-
-              <p className="result">
-                {activePlan.feasibility?.totalMin ?? 0} min total
-                {activePlan.feasibility?.arrivalAt ? ` · Arrives ${formatTime(activePlan.feasibility.arrivalAt)}` : ''}
-              </p>
-
-              {activePlan.feasibility?.feasible && (
-                <p className="saved-msg">
-                  Arrives {formatTime(activePlan.feasibility.arrivalAt)}
-                  {activePlan.feasibility.slackMin !== null
-                    ? `, ${activePlan.feasibility.slackMin} min before deadline`
-                    : ''}
-                </p>
-              )}
-              {(!activePlan.feasibility?.feasible || constraintConflicts.length > 0) && (
-                <div
-                  data-testid="plan-conflict"
-                  style={{
-                    background: '#fef2f2',
-                    border: '1px solid #fecaca',
-                    color: '#991b1b',
-                    padding: '8px',
-                    borderRadius: '6px',
-                    marginTop: '8px',
-                  }}
+              <div className="row route-actions">
+                <button type="button" className="primary grow" data-testid="get-route" disabled={busyAction === 'route' || !origin || !dest} onClick={go}>
+                  {busyAction === 'route' ? (
+                    <>
+                      <Spinner label="Getting route" />
+                      Getting route…
+                    </>
+                  ) : (
+                    'Get route'
+                  )}
+                </button>
+                <button
+                  type="button"
+                  disabled={saving || !route || !routeWaypoints || !routeIdempotencyKey}
+                  onClick={handleSaveTrip}
                 >
-                  {constraintConflicts.map((reason, idx) => (
-                    <p key={`c${idx}`} style={{ margin: '0 0 4px 0' }}>{reason}</p>
-                  ))}
-                  {(activePlan.feasibility?.reasons ?? []).map((reason, idx) => (
-                    <p key={idx} style={{ margin: '0 0 4px 0' }}>{reason}</p>
-                  ))}
-                  {aiState.plan?.alternatives?.length > 0 && (
-                    <ul className="cands" style={{ marginTop: '6px' }}>
-                      {aiState.plan.alternatives.map((alt, idx) => (
-                        <li key={idx}>
-                          <button
-                            type="button"
-                            data-testid="plan-alternative"
-                            disabled={aiBusy || confirmingPlan}
-                            onClick={() => handleSelectAlternative(idx)}
-                          >
-                            Drop {alt.droppedStop?.label ?? 'stop'} ({alt.totalMin} min
-                            {alt.feasible ? ', feasible' : `, ${Math.abs(alt.slackMin ?? 0)} min late`})
-                          </button>
-                        </li>
-                      ))}
+                  {saving ? 'Saving…' : 'Save trip'}
+                </button>
+              </div>
+
+              {saveStatus === 'saved' && <p className="saved-msg" data-testid="trip-saved">✓ Trip saved to history.</p>}
+              {error && <p className="error">{error}</p>}
+
+              {/* Manual route summary; while an AI plan is under review its legs are shown in the review card. */}
+              {route && !planShowing && (
+                <div className="result-box">
+                  <p className="result" data-testid="route-summary">
+                    {formatRouteKm(route)} · {formatRouteMin(route)}
+                  </p>
+                  {route.legs?.length > 0 && (
+                    <ul className="legs">
+                      {route.legs.map((leg, i) => {
+                        const total = routeWaypoints?.length ?? 0;
+                        const fromName = routeWaypoints?.[i]?.label || (total ? waypointShortName(i, total) : `Point ${i + 1}`);
+                        const toName = routeWaypoints?.[i + 1]?.label || (total ? waypointShortName(i + 1, total) : `Point ${i + 2}`);
+                        return (
+                          <li key={i}>
+                            <span>{fromName} → {toName}</span>
+                            <span>{formatRouteKm(leg)} · {formatRouteMin(leg)}</span>
+                          </li>
+                        );
+                      })}
                     </ul>
                   )}
                 </div>
               )}
+            </div>
+          </details>
 
-              <div className="row" style={{ marginTop: '8px' }}>
-                <button
-                  type="button"
-                  className="primary grow"
-                  data-testid="plan-confirm"
-                  disabled={confirmingPlan || aiBusy}
-                  onClick={handleConfirmPlan}
-                >
-                  {confirmingPlan ? (
-                    <>
-                      <Spinner />
-                      Confirming...
-                    </>
-                  ) : (
-                    'Confirm'
+          {/* ③ Navigate */}
+          <section className="card" aria-labelledby="navigate-title">
+            <h2 id="navigate-title" className="card-title">
+              <span className="step" aria-hidden="true">3</span> Navigate
+            </h2>
+            {!hasNavigableRoute ? (
+              <p className="muted">Get a route or confirm an AI plan to start navigating.</p>
+            ) : (
+              <>
+                <div className="row wrap">
+                  <button type="button" className="primary" disabled={isNavigating} onClick={() => startNavigation('gps')}>
+                    ▶ Start GPS
+                  </button>
+                  <button type="button" disabled={isNavigating} onClick={() => startNavigation('simulated')}>
+                    Simulate
+                  </button>
+                  {isNavigating && navSource === 'simulated' && (
+                    <button type="button" onClick={() => nav.forceDetour()}>
+                      Force detour
+                    </button>
                   )}
-                </button>
-              </div>
-            </div>
-          )}
+                  <button
+                    type="button"
+                    disabled={!isNavigating && nav.status !== 'arrived'}
+                    onClick={() => {
+                      nav.stop();
+                      setRerouteToast(null);
+                    }}
+                  >
+                    ■ Stop
+                  </button>
+                </div>
 
-          {aiTrace && <AgentTrace key={aiTrace.seq} data={aiTrace} />}
-        </section>
+                {navErrorMsg && <p className="error">{navErrorMsg}</p>}
 
-        <section>
-          <button data-testid="use-location" onClick={requestLocation} disabled={locStatus === 'requesting'}>Use my location</button>
-          <p className="muted" data-testid="location-status">{locMsg}</p>
-          {origin && <p className="point-label" data-testid="start-label"><span className="dot dot-start" />Start: <b>{origin.label}</b></p>}
-          <div className="row">
-            <input data-testid="start-input" value={originText} onChange={(e) => setOriginText(e.target.value)} placeholder="Or type a start address" />
-            <button data-testid="start-find" disabled={busy || originText.trim().length < 2} onClick={() => search('origin')}>Find</button>
-          </div>
-        </section>
-
-        <section className="stops-section">
-          {stops.length > 0 && (
-            <ul className="stops-list">
-              {stops.map((stop, idx) => (
-                <li key={stop._key ?? `${stop.id ?? stop.label}-${idx}`} className="stop-item">
-                  <div className="stop-header">
-                    <span className="stop-badge">{idx + 1}</span>
-                    <span className="stop-label">{stop.label}</span>
+                {isNavigating && (
+                  <div className="eta-panel" aria-live="polite">
+                    {navSource === 'simulated' && <p className="muted">Simulated drive, 10x speed</p>}
+                    {nav.streak >= 1 && (
+                      <div role="alert" className="note-warn strong">⚠ Off route - recalculating…</div>
+                    )}
+                    <div className="eta-main">
+                      <span className="eta-min">{nav.etaMin !== null ? `${nav.etaMin} min` : '— min'}</span>
+                      <span className="eta-km">{nav.remainingKm !== null ? `${nav.remainingKm.toFixed(1)} km` : '— km'}</span>
+                    </div>
+                    <p className="muted">progress-based estimate</p>
+                    <p className="eta-next">Next: {nextStopName}</p>
+                    {!nav.position && navSource === 'gps' && <p className="muted">Waiting for GPS fix…</p>}
+                    <p className="muted small">Set up your trip before driving. Don&apos;t use the screen while moving.</p>
                   </div>
-                  <div className="stop-actions">
-                    <button
-                      type="button"
-                      disabled={busy || idx === 0}
-                      onClick={() => moveStop(idx, -1)}
-                      aria-label={`Move stop ${idx + 1} up`}
-                    >
-                      Up
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy || idx === stops.length - 1}
-                      onClick={() => moveStop(idx, 1)}
-                      aria-label={`Move stop ${idx + 1} down`}
-                    >
-                      Down
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => removeStop(idx)}
-                      aria-label={`Remove stop ${idx + 1}`}
-                    >
-                      Remove
-                    </button>
+                )}
+
+                {nav.status === 'arrived' && (
+                  <div className="eta-panel">
+                    <p className="saved-msg">✓ Arrived at {nextStopName}.</p>
+                    <p className="muted small">Set up your trip before driving. Don&apos;t use the screen while moving.</p>
                   </div>
-                </li>
-              ))}
-            </ul>
-          )}
-
-          {addingStop ? (
-            <div className="add-stop-box">
-              <div className="row">
-                <input
-                  value={stopText}
-                  onChange={(e) => setStopText(e.target.value)}
-                  placeholder="Stop address"
-                />
-                <button disabled={busy || stopText.trim().length < 2} onClick={() => search('stop')}>Find</button>
-              </div>
-              <button
-                type="button"
-                className="link-btn"
-                onClick={() => {
-                  setAddingStop(false);
-                  setStopText('');
-                  if (candidates?.target === 'stop') setCandidates(null);
-                }}
-              >
-                Cancel stop
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              disabled={busy || stops.length >= MAX_STOPS}
-              onClick={() => {
-                setAddingStop(true);
-                setError('');
-              }}
-            >
-              Add stop
-            </button>
-          )}
-          {stops.length >= MAX_STOPS && (
-            <p className="muted">Maximum of {MAX_STOPS} intermediate stops reached.</p>
-          )}
-        </section>
-
-        <section>
-          <div className="row">
-            <input data-testid="dest-input" value={destText} onChange={(e) => setDestText(e.target.value)} placeholder="Destination" />
-            <button data-testid="dest-find" disabled={busy || destText.trim().length < 2} onClick={() => search('dest')}>Find</button>
-          </div>
-          {dest && <p className="point-label" data-testid="dest-label"><span className="dot dot-dest" />Destination: <b>{dest.label}</b></p>}
-        </section>
-
-        {candidates && (
-          <section>
-            <div className="row cands-header">
-              <p className="muted">Which one did you mean?</p>
-              <button type="button" className="link-btn" onClick={() => setCandidates(null)}>Cancel</button>
-            </div>
-            <ul className="cands" data-testid="candidates">
-              {candidates.items.map((c, idx) => (
-                <li key={c.id ?? `${c.label}-${idx}`}><button data-testid="candidate" onClick={() => pick(c)}>{c.label}</button></li>
-              ))}
-            </ul>
+                )}
+              </>
+            )}
           </section>
-        )}
 
-        <div className="row route-actions">
-          <button className="primary grow" data-testid="get-route" disabled={busy || !origin || !dest} onClick={go}>Get route</button>
-          <button
-            type="button"
-            disabled={busy || saving || !route || !routeWaypoints || !routeIdempotencyKey}
-            onClick={handleSaveTrip}
-          >
-            {saving ? 'Saving...' : 'Save trip'}
-          </button>
-        </div>
+          {/* ④ History */}
+          <section className="card history" aria-labelledby="history-title">
+            <div className="history-header">
+              <h2 id="history-title" className="card-title">
+                <span className="step" aria-hidden="true">4</span> History
+              </h2>
+              {history.length > 0 && !confirmClearAll && (
+                <button type="button" className="danger-outline" disabled={clearingAll} onClick={() => setConfirmClearAll(true)}>
+                  Delete all history
+                </button>
+              )}
+            </div>
 
-        {saveStatus === 'saved' && <p className="saved-msg" data-testid="trip-saved">Trip saved to history.</p>}
+            {confirmClearAll && (
+              <div className="confirm-box">
+                <p>Delete all saved trips? This cannot be undone.</p>
+                <div className="row">
+                  <button type="button" className="danger" disabled={clearingAll} onClick={handleDeleteAllTrips}>
+                    {clearingAll ? 'Deleting…' : 'Confirm delete all'}
+                  </button>
+                  <button type="button" disabled={clearingAll} onClick={() => setConfirmClearAll(false)}>
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
 
-        {route && (
-          <div className="result-box">
-            <p className="result" data-testid="route-summary">
-              {formatRouteKm(route)} · {formatRouteMin(route)}
-            </p>
-            {route.legs?.length > 0 && (
-              <ul className="legs">
-                {route.legs.map((leg, i) => {
-                  const total = routeWaypoints?.length ?? 0;
-                  const fromName = routeWaypoints?.[i]?.label || (total ? waypointShortName(i, total) : `Point ${i + 1}`);
-                  const toName = routeWaypoints?.[i + 1]?.label || (total ? waypointShortName(i + 1, total) : `Point ${i + 2}`);
+            {historyError && <p className="error">{historyError}</p>}
+
+            {historyLoading ? (
+              <p className="muted"><Spinner label="Loading history" />Loading history…</p>
+            ) : history.length === 0 ? (
+              <p className="muted" data-testid="history-empty">
+                No saved trips yet. Confirm an AI plan or save a route and it will appear here.
+              </p>
+            ) : (
+              <ul className="history-list" data-testid="history-list">
+                {history.map((trip) => {
+                  const viewable = (trip.stops ?? []).length >= 2;
                   return (
-                    <li key={i}>
-                      <span>{fromName} → {toName}</span>
-                      <span>{formatRouteKm(leg)} · {formatRouteMin(leg)}</span>
+                    <li key={trip.id} className="history-item" data-testid="history-item">
+                      <div className="history-main">
+                        <span className="history-date">{formatDate(trip.createdAt)}</span>
+                        <span className="history-route">{tripSummaryLabel(trip)}</span>
+                        <span className="muted">{formatKm(trip.distanceM)} · {formatMin(trip.durationS)}</span>
+                      </div>
+                      <div className="history-actions">
+                        <button
+                          type="button"
+                          data-testid="history-view"
+                          disabled={!viewable || planShowing || viewingTripId !== null}
+                          title={planShowing ? 'Confirm the AI plan first' : undefined}
+                          onClick={() => handleViewTrip(trip)}
+                          aria-label={`View on map: ${tripSummaryLabel(trip)}`}
+                        >
+                          {viewingTripId === trip.id ? 'Loading…' : 'View on map'}
+                        </button>
+                        <button
+                          type="button"
+                          className="danger-outline"
+                          data-testid="history-delete"
+                          disabled={deletingId === trip.id || clearingAll}
+                          onClick={() => handleDeleteTrip(trip.id)}
+                          aria-label={`Delete trip: ${tripSummaryLabel(trip)}`}
+                        >
+                          {deletingId === trip.id ? 'Deleting…' : 'Delete'}
+                        </button>
+                      </div>
                     </li>
                   );
                 })}
               </ul>
             )}
-            <p className="muted">
-              {route.trafficAware ? 'Traffic-aware estimate (Google Routes)' : 'Free-flow estimate. No live traffic data.'}
-            </p>
-          </div>
-        )}
-        {hasNavigableRoute && (
-          <section className="result-box" aria-label="Navigate">
-            <div className="row" style={{ justifyContent: 'space-between', marginBottom: '6px' }}>
-              <h2>Navigate</h2>
-              {(isNavigating || nav.status === 'arrived') && navSource === 'simulated' && (
-                <span
-                  style={{
-                    fontSize: '0.75rem',
-                    fontWeight: 600,
-                    padding: '2px 8px',
-                    borderRadius: '10px',
-                    background: '#dbeafe',
-                    color: '#1d4ed8',
-                  }}
-                >
-                  Simulated
-                </span>
-              )}
-            </div>
-
-            <div className="row" style={{ flexWrap: 'wrap', gap: '6px' }}>
-              <button
-                type="button"
-                className="primary"
-                disabled={isNavigating}
-                onClick={() => startNavigation('gps')}
-              >
-                Start (GPS)
-              </button>
-              <button
-                type="button"
-                disabled={isNavigating}
-                onClick={() => startNavigation('simulated')}
-              >
-                Simulate drive
-              </button>
-              {isNavigating && navSource === 'simulated' && (
-                <button type="button" onClick={() => nav.forceDetour()}>
-                  Force detour
-                </button>
-              )}
-              <button
-                type="button"
-                disabled={!isNavigating && nav.status !== 'arrived'}
-                onClick={() => {
-                  nav.stop();
-                  setRerouteToast(null);
+          </section>
+        </aside>
+        <main className="map" aria-label="Map">
+            {rerouteToast && (
+              <div
+                role="status"
+                style={{
+                  position: 'absolute',
+                  top: '16px',
+                  left: '50%',
+                  transform: 'translateX(-50%)',
+                  zIndex: 1000,
+                  background: '#111827',
+                  color: '#fff',
+                  padding: '10px 16px',
+                  borderRadius: '8px',
+                  boxShadow: '0 4px 12px rgba(0,0,0,0.25)',
+                  fontSize: '0.9rem',
+                  fontWeight: 500,
+                  whiteSpace: 'nowrap',
                 }}
               >
-                Stop
-              </button>
-            </div>
-
-            {navErrorMsg && (
-              <div style={{ marginTop: '8px' }}>
-                <p className="error">{navErrorMsg}</p>
+                {rerouteToast}
               </div>
             )}
-
-            {isNavigating && (
-              <div style={{ marginTop: '10px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                {navSource === 'simulated' && (
-                  <p className="muted" style={{ margin: 0 }}>Simulated drive, 10x speed</p>
-                )}
-
-                {nav.streak >= 1 && (
-                  <div
-                    role="alert"
-                    style={{
-                      background: '#fef3c7',
-                      border: '1px solid #f59e0b',
-                      color: '#92400e',
-                      padding: '8px',
-                      borderRadius: '6px',
-                      fontWeight: 600,
-                      fontSize: '0.88rem',
-                    }}
-                  >
-                    Off route - recalculating...
-                  </div>
-                )}
-
-                <div style={{ display: 'flex', alignItems: 'baseline', gap: '10px' }}>
-                  <span style={{ fontSize: '1.6rem', fontWeight: 700, lineHeight: 1.1 }}>
-                    {nav.etaMin !== null ? `${nav.etaMin} min` : '— min'}
-                  </span>
-                  <span style={{ fontSize: '1.05rem', fontWeight: 500, color: '#374151' }}>
-                    {nav.remainingKm !== null ? `${nav.remainingKm.toFixed(1)} km` : '— km'}
-                  </span>
-                </div>
-                <p className="muted" style={{ margin: 0 }}>progress-based estimate</p>
-
-                <p style={{ margin: 0, fontWeight: 500, fontSize: '0.92rem' }}>
-                  Next: {nextStopName}
-                </p>
-
-                {!nav.position && navSource === 'gps' && (
-                  <p className="muted" style={{ margin: 0 }}>Waiting for GPS fix...</p>
-                )}
-
-                <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.78rem' }}>
-                  Set up your trip before driving. Don&apos;t use the screen while moving.
-                </p>
-              </div>
-            )}
-
-            {nav.status === 'arrived' && (
-              <div style={{ marginTop: '10px' }}>
-                <p className="saved-msg">Arrived at {nextStopName}.</p>
-                <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.78rem' }}>
-                  Set up your trip before driving. Don&apos;t use the screen while moving.
-                </p>
-              </div>
-            )}
-          </section>
-        )}
-        {error && <p className="error">{error}</p>}
-
-        <section className="history">
-          <div className="history-header">
-            <h2>History</h2>
-            {history.length > 0 && !confirmClearAll && (
-              <button
-                type="button"
-                className="danger-outline"
-                disabled={clearingAll}
-                onClick={() => setConfirmClearAll(true)}
-              >
-                Delete all history
-              </button>
-            )}
-          </div>
-
-          {confirmClearAll && (
-            <div className="confirm-box">
-              <p>Delete all saved trips? This cannot be undone.</p>
-              <div className="row">
-                <button
-                  type="button"
-                  className="danger"
-                  disabled={clearingAll}
-                  onClick={handleDeleteAllTrips}
-                >
-                  {clearingAll ? 'Deleting...' : 'Confirm delete all'}
-                </button>
-                <button
-                  type="button"
-                  disabled={clearingAll}
-                  onClick={() => setConfirmClearAll(false)}
-                >
-                  Cancel
-                </button>
-              </div>
-            </div>
-          )}
-
-          {historyError && <p className="error">{historyError}</p>}
-
-          {historyLoading ? (
-            <p className="muted">Loading history...</p>
-          ) : history.length === 0 ? (
-            <p className="muted" data-testid="history-empty">No saved trips yet.</p>
-          ) : (
-            <ul className="history-list" data-testid="history-list">
-              {history.map((trip) => (
-                <li key={trip.id} className="history-item" data-testid="history-item">
-                  <div className="history-main">
-                    <span className="history-date">{formatDate(trip.createdAt)}</span>
-                    <span className="history-route">{tripSummaryLabel(trip)}</span>
-                    <span className="muted">{formatKm(trip.distanceM)} · {formatMin(trip.durationS)}</span>
-                  </div>
-                  <button
-                    type="button"
-                    className="danger-outline"
-                    data-testid="history-delete"
-                    disabled={deletingId === trip.id || clearingAll}
-                    onClick={() => handleDeleteTrip(trip.id)}
-                  >
-                    {deletingId === trip.id ? '...' : 'Delete'}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      </aside>
-      <div className="map" style={{ position: 'relative' }}>
-        {rerouteToast && (
-          <div
-            role="status"
-            style={{
-              position: 'absolute',
-              top: '16px',
-              left: '50%',
-              transform: 'translateX(-50%)',
-              zIndex: 1000,
-              background: '#111827',
-              color: '#fff',
-              padding: '10px 16px',
-              borderRadius: '8px',
-              boxShadow: '0 4px 12px rgba(0,0,0,0.25)',
-              fontSize: '0.9rem',
-              fontWeight: 500,
-              whiteSpace: 'nowrap',
-            }}
-          >
-            {rerouteToast}
-          </div>
-        )}
-        {!MAPS_BROWSER_KEY ? (
-          <p className="error" data-testid="map-unavailable" style={{ padding: '16px' }}>
-            Map unavailable: no Google Maps browser key is set.
-          </p>
-        ) : (
-        <APIProvider apiKey={MAPS_BROWSER_KEY}>
-          <GoogleMap
-            defaultCenter={ST_JOHNS}
-            defaultZoom={12}
-            mapId="DEMO_MAP_ID"
-            style={{ width: '100%', height: '100%' }}
-          >
-            {mapWaypoints ? (
-              <>
-                <AdvancedMarker
-                  position={{ lat: mapWaypoints[0].lat, lng: mapWaypoints[0].lon }}
-                  title={`Start: ${mapWaypoints[0].label ?? 'Start'}`}
-                >
-                  <span className="marker-dot marker-start" />
-                </AdvancedMarker>
-                {mapWaypoints.slice(1, -1).map((wp, idx) => (
-                  <AdvancedMarker
-                    key={`wp-stop-${idx}-${wp.lat}-${wp.lon}`}
-                    position={{ lat: wp.lat, lng: wp.lon }}
-                    title={`Stop ${idx + 1}: ${wp.label ?? `Stop ${idx + 1}`}`}
-                  >
-                    <span className="marker-stop">{idx + 1}</span>
-                  </AdvancedMarker>
-                ))}
-                <AdvancedMarker
-                  position={{
-                    lat: mapWaypoints[mapWaypoints.length - 1].lat,
-                    lng: mapWaypoints[mapWaypoints.length - 1].lon,
-                  }}
-                  title={`Destination: ${mapWaypoints[mapWaypoints.length - 1].label ?? 'Destination'}`}
-                >
-                  <span className="marker-dot marker-dest" />
-                </AdvancedMarker>
-              </>
+            {!MAPS_BROWSER_KEY ? (
+              <p className="error" data-testid="map-unavailable" style={{ padding: '16px' }}>
+                Map unavailable: no Google Maps browser key is set.
+              </p>
             ) : (
-              <>
-                {origin && (
-                  <AdvancedMarker position={{ lat: origin.lat, lng: origin.lon }} title={`Start: ${origin.label}`}>
-                    <span className="marker-dot marker-start" />
-                  </AdvancedMarker>
-                )}
-                {stops.map((stop, idx) => (
-                  <AdvancedMarker
-                    key={stop._key ?? `${stop.id ?? stop.label}-${idx}`}
-                    position={{ lat: stop.lat, lng: stop.lon }}
-                    title={`Stop ${idx + 1}: ${stop.label}`}
-                  >
-                    <span className="marker-stop">{idx + 1}</span>
-                  </AdvancedMarker>
-                ))}
-                {dest && (
-                  <AdvancedMarker position={{ lat: dest.lat, lng: dest.lon }} title={`Destination: ${dest.label}`}>
-                    <span className="marker-dot marker-dest" />
-                  </AdvancedMarker>
-                )}
-              </>
-            )}
-            {nav.position && (isNavigating || nav.status === 'arrived') && (
-              <AdvancedMarker
-                position={{ lat: nav.position.lat, lng: nav.position.lon }}
-                title={navSource === 'simulated' ? 'Simulated vehicle' : 'Your vehicle'}
-                zIndex={1000}
+            <APIProvider apiKey={MAPS_BROWSER_KEY}>
+              <GoogleMap
+                defaultCenter={ST_JOHNS}
+                defaultZoom={12}
+                mapId="DEMO_MAP_ID"
+                style={{ width: '100%', height: '100%' }}
               >
-                <div
-                  style={{
-                    width: '28px',
-                    height: '28px',
-                    borderRadius: '50%',
-                    background: '#111827',
-                    color: '#fff',
-                    border: '2px solid #fff',
-                    boxShadow: '0 2px 6px rgba(0,0,0,0.45)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    fontSize: '15px',
-                  }}
-                  aria-label="Vehicle position"
-                >
-                  🚗
-                </div>
-              </AdvancedMarker>
+                {mapWaypoints ? (
+                  <>
+                    <AdvancedMarker
+                      position={{ lat: mapWaypoints[0].lat, lng: mapWaypoints[0].lon }}
+                      title={`Start: ${mapWaypoints[0].label ?? 'Start'}`}
+                    >
+                      <span className="marker-dot marker-start" />
+                    </AdvancedMarker>
+                    {mapWaypoints.slice(1, -1).map((wp, idx) => (
+                      <AdvancedMarker
+                        key={`wp-stop-${idx}-${wp.lat}-${wp.lon}`}
+                        position={{ lat: wp.lat, lng: wp.lon }}
+                        title={`Stop ${idx + 1}: ${wp.label ?? `Stop ${idx + 1}`}`}
+                      >
+                        <span className="marker-stop">{idx + 1}</span>
+                      </AdvancedMarker>
+                    ))}
+                    <AdvancedMarker
+                      position={{
+                        lat: mapWaypoints[mapWaypoints.length - 1].lat,
+                        lng: mapWaypoints[mapWaypoints.length - 1].lon,
+                      }}
+                      title={`Destination: ${mapWaypoints[mapWaypoints.length - 1].label ?? 'Destination'}`}
+                    >
+                      <span className="marker-dot marker-dest" />
+                    </AdvancedMarker>
+                  </>
+                ) : (
+                  <>
+                    {origin && (
+                      <AdvancedMarker position={{ lat: origin.lat, lng: origin.lon }} title={`Start: ${origin.label}`}>
+                        <span className="marker-dot marker-start" />
+                      </AdvancedMarker>
+                    )}
+                    {stops.map((stop, idx) => (
+                      <AdvancedMarker
+                        key={stop._key ?? `${stop.id ?? stop.label}-${idx}`}
+                        position={{ lat: stop.lat, lng: stop.lon }}
+                        title={`Stop ${idx + 1}: ${stop.label}`}
+                      >
+                        <span className="marker-stop">{idx + 1}</span>
+                      </AdvancedMarker>
+                    ))}
+                    {dest && (
+                      <AdvancedMarker position={{ lat: dest.lat, lng: dest.lon }} title={`Destination: ${dest.label}`}>
+                        <span className="marker-dot marker-dest" />
+                      </AdvancedMarker>
+                    )}
+                  </>
+                )}
+                {nav.position && (isNavigating || nav.status === 'arrived') && (
+                  <AdvancedMarker
+                    position={{ lat: nav.position.lat, lng: nav.position.lon }}
+                    title={navSource === 'simulated' ? 'Simulated vehicle' : 'Your vehicle'}
+                    zIndex={1000}
+                  >
+                    <div
+                      style={{
+                        width: '28px',
+                        height: '28px',
+                        borderRadius: '50%',
+                        background: '#111827',
+                        color: '#fff',
+                        border: '2px solid #fff',
+                        boxShadow: '0 2px 6px rgba(0,0,0,0.45)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        fontSize: '15px',
+                      }}
+                      aria-label="Vehicle position"
+                    >
+                      🚗
+                    </div>
+                  </AdvancedMarker>
+                )}
+                <RoutePolyline
+                  origin={origin}
+                  stops={stops}
+                  dest={dest}
+                  route={route}
+                  routeWaypoints={routeWaypoints}
+                />
+              </GoogleMap>
+            </APIProvider>
             )}
-            <RoutePolyline
-              origin={origin}
-              stops={stops}
-              dest={dest}
-              route={route}
-              routeWaypoints={routeWaypoints}
-            />
-          </GoogleMap>
-        </APIProvider>
-        )}
+        </main>
       </div>
     </div>
   );

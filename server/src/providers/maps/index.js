@@ -7,7 +7,7 @@ import { withDemoInjection } from './demoInjection.js';
 import { createFixtureMaps } from '../../../evals/fixtures.js';
 
 // Read directly (config.js has already loaded .env via the import above).
-const demoInjection = process.env.DEMO_INJECTION === 'true';
+export const demoInjection = process.env.DEMO_INJECTION === 'true';
 // MAPS_PROVIDER=fake is test-only: deterministic St. John's fixtures, no network.
 function createBase() {
   if (config.MAPS_PROVIDER === 'fake') {

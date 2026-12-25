@@ -67,11 +67,20 @@ cd e2e && npm install && npx playwright install chromium && npm test   # browser
 - Simulated drive: a labeled "Simulated" navigation mode with a "Force detour" button.
 - `MAPS_PROVIDER=fake`, `AI_PROVIDER=fake`: test-only fixture maps and rule-based model used by the e2e suite.
 
+## Screenshots to capture
+Not committed yet. Capture these into `docs/img/`:
+- `docs/img/plan.png`: review card for a feasible AI plan (stops with name · street, one badge row each, legs, one arrival line).
+- `docs/img/trace.png`: the Agent trace panel expanded after a plan (model, tool, guard and code rows).
+- `docs/img/conflict.png`: an infeasible plan ("gas, pharmacy and coffee, arrive at Avalon Mall in 20 minutes") with the red conflict box and "Drop ..." alternatives.
+- `docs/img/navigation.png`: Navigate card during a simulated drive (ETA panel, "Simulated drive" chip, ideally after Force detour).
+- `docs/img/injection.png`: a plan with `DEMO_INJECTION=true` showing the yellow "Demo mode" chip and the "Untrusted text removed" note.
+
 ## REST API
-All endpoints except `/api/health`, `/api/health/db`, and `POST /api/session` require `Authorization: Bearer <token>`.
+All endpoints except `/api/health`, `/api/health/db`, `/api/health/flags` and `POST /api/session` require `Authorization: Bearer <token>`.
 
 - `GET /api/health` — Basic server liveness check.
 - `GET /api/health/db` — Database connectivity check.
+- `GET /api/health/flags` — Public. Returns only `{ demoInjection, demoFailTool, mapsProvider, aiProvider }`, so the UI can label demo modes and providers honestly (header chips).
 - `POST /api/session` — Creates an anonymous user session and returns a bearer token (stores only its SHA-256 hash).
 - `POST /api/geocode` — Searches candidate places matching a text query with optional focus coordinates.
 - `POST /api/route` — Computes driving route geometry, distance, duration, and legs for 2–10 waypoints.

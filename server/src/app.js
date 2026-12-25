@@ -4,7 +4,7 @@ import helmet from 'helmet';
 import cors from 'cors';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
-import { maps } from './providers/maps/index.js';
+import { demoInjection, maps } from './providers/maps/index.js';
 import { pool } from './db/pool.js';
 import * as defaultTripsRepo from './db/trips.js';
 import * as defaultEventsRepo from './db/events.js';
@@ -119,6 +119,18 @@ function createDefaultModel() {
   });
 }
 
+// What the client may show as honesty chips. Only these four fields; never keys, URLs or other config.
+export function defaultHealthFlags({ customPlanner = false } = {}) {
+  const tools = buildToolRegistry({ maps });
+  return {
+    demoInjection,
+    // Only reported when it is actually applied (known tool, default planner).
+    demoFailTool: !customPlanner && config.DEMO_FAIL_TOOL && tools.has(config.DEMO_FAIL_TOOL) ? config.DEMO_FAIL_TOOL : null,
+    mapsProvider: config.MAPS_PROVIDER,
+    aiProvider: config.AI_PROVIDER,
+  };
+}
+
 function createDefaultPlanner(mapsProvider) {
   const model = createDefaultModel();
   if (!model) {
@@ -200,7 +212,9 @@ export function createApp({
   planner,
   pendingStore = createPendingStore(),
   planRateLimit = 10,
+  healthFlags,
 } = {}) {
+  const flags = healthFlags ?? defaultHealthFlags({ customPlanner: Boolean(planner) });
   const activePlanner = planner ?? createDefaultPlanner(mapsProvider);
   const confirmedPlans = createPendingStore();
 
@@ -223,6 +237,16 @@ export function createApp({
   });
 
   app.get('/api/health', (_req, res) => res.json({ status: 'ok' }));
+
+  // Public: lets the UI label demo modes and providers honestly.
+  app.get('/api/health/flags', (_req, res) =>
+    res.json({
+      demoInjection: Boolean(flags.demoInjection),
+      demoFailTool: typeof flags.demoFailTool === 'string' && flags.demoFailTool ? flags.demoFailTool : null,
+      mapsProvider: flags.mapsProvider ?? null,
+      aiProvider: flags.aiProvider ?? null,
+    })
+  );
 
   app.get('/api/health/db', async (_req, res) => {
     try {
