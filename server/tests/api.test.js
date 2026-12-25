@@ -141,6 +141,41 @@ test('health returns ok', async () => {
   });
 });
 
+test('GET /api/health/flags is public and returns only the four demo/provider fields', async () => {
+  await withServer(fakeMaps, async (base) => {
+    const res = await fetch(base + '/api/health/flags');
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.deepEqual(Object.keys(body).sort(), ['aiProvider', 'demoFailTool', 'demoInjection', 'mapsProvider']);
+    assert.equal(typeof body.demoInjection, 'boolean');
+    assert.ok(body.demoFailTool === null || typeof body.demoFailTool === 'string');
+    assert.equal(typeof body.mapsProvider, 'string');
+    assert.equal(typeof body.aiProvider, 'string');
+    assert.ok(!JSON.stringify(body).includes(process.env.GOOGLE_MAPS_API_KEY ?? 'unset-key'), 'no secrets');
+  });
+});
+
+test('GET /api/health/flags reports active demo modes and nothing else', async () => {
+  const app = createApp({
+    mapsProvider: fakeMaps,
+    planner: { async run() { return { status: 'failed' }; } },
+    healthFlags: { demoInjection: true, demoFailTool: 'search_nearby_places', mapsProvider: 'fake', aiProvider: 'fake', secret: 'x' },
+  });
+  const server = app.listen(0);
+  try {
+    await new Promise((r) => server.once('listening', r));
+    const res = await fetch(`http://127.0.0.1:${server.address().port}/api/health/flags`);
+    assert.deepEqual(await res.json(), {
+      demoInjection: true,
+      demoFailTool: 'search_nearby_places',
+      mapsProvider: 'fake',
+      aiProvider: 'fake',
+    });
+  } finally {
+    server.close();
+  }
+});
+
 test('POST /api/session stores only the sha256 token hash', async () => {
   await withServer(fakeMaps, async (base, { sessionStore }) => {
     const token = await createToken(base);

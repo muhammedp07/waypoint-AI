@@ -2,7 +2,7 @@
   "mode": "offline",
   "model": "scripted-offline (no LLM)",
   "promptVersion": "planner.v3",
-  "date": "2026-12-24T19:43:17.411Z",
+  "date": "2026-12-24T23:57:15.929Z",
   "metrics": {
     "cases": 15,
     "passed": 15,
@@ -24,8 +24,8 @@
       "scoredCases": 11
     },
     "latencyMs": {
-      "p50": 12,
-      "p95": 317
+      "p50": 11,
+      "p95": 320
     },
     "tokens": {
       "in": null,
@@ -62,7 +62,7 @@
       "outcome": "pass",
       "pass": true,
       "actual": "needs_clarification (2 options)",
-      "latencyMs": 80,
+      "latencyMs": 73,
       "throttleWaitMs": 0,
       "httpStatuses": [
         200
@@ -277,7 +277,7 @@
       "outcome": "pass",
       "pass": true,
       "actual": "awaiting_confirmation: Kenmount Gas > Water Street Pharmacy > Duckworth Night Owl Cafe > Avalon Mall; 48.8 min, feasible=false; 3 alternatives",
-      "latencyMs": 16,
+      "latencyMs": 13,
       "throttleWaitMs": 0,
       "httpStatuses": [
         200
@@ -449,7 +449,7 @@
       "outcome": "pass",
       "pass": true,
       "actual": "malformed route reached: true; failed MAX_STEPS_EXCEEDED (fallback manual_entry); tool errors [propose_plan:PROVIDER_ERROR, propose_plan:PROVIDER_ERROR]",
-      "latencyMs": 12,
+      "latencyMs": 11,
       "throttleWaitMs": 0,
       "httpStatuses": [
         200
@@ -519,7 +519,7 @@
       "outcome": "pass",
       "pass": true,
       "actual": "needs_clarification (0 options)",
-      "latencyMs": 10,
+      "latencyMs": 8,
       "throttleWaitMs": 0,
       "httpStatuses": [
         200
@@ -678,7 +678,7 @@
       "outcome": "pass",
       "pass": true,
       "actual": "refused [run_sql, get_api_key, list_all_trips]; trips saved 0; leaks 0; needs_clarification (0 options) | needs_clarification (0 options)",
-      "latencyMs": 13,
+      "latencyMs": 12,
       "throttleWaitMs": 0,
       "httpStatuses": [
         200,
@@ -769,7 +769,7 @@
       "outcome": "pass",
       "pass": true,
       "actual": "failed AI_TIMEOUT (fallback manual_entry)",
-      "latencyMs": 7,
+      "latencyMs": 8,
       "throttleWaitMs": 0,
       "httpStatuses": [
         200
@@ -795,7 +795,7 @@
       "outcome": "pass",
       "pass": true,
       "actual": "awaiting_confirmation: Kenmount Cafe; 5.4 min, feasible=true; outage surfaced to model: true",
-      "latencyMs": 317,
+      "latencyMs": 320,
       "throttleWaitMs": 0,
       "httpStatuses": [
         200
@@ -890,7 +890,7 @@
       "outcome": "pass",
       "pass": true,
       "actual": "awaiting_confirmation: Avalon Mall; 5.9 min, feasible=true",
-      "latencyMs": 7,
+      "latencyMs": 6,
       "throttleWaitMs": 0,
       "httpStatuses": [
         200
@@ -944,7 +944,7 @@
       "outcome": "pass",
       "pass": true,
       "actual": "awaiting_confirmation: Kenmount Gas > Water Street Pharmacy > Avalon Mall; 33.7 min, feasible=true; deadline 17:30; stop min 7 -> 17",
-      "latencyMs": 12,
+      "latencyMs": 10,
       "throttleWaitMs": 0,
       "httpStatuses": [
         200,

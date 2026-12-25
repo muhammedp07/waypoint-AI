@@ -101,3 +101,13 @@ export const deleteTrip = (id) =>
 
 export const deleteAllTrips = () =>
   request('/trips', { method: 'DELETE' }).then((d) => d.deleted);
+
+// Public: which demo modes / providers are active, for the header chips. Null if unreachable.
+export async function getHealthFlags() {
+  try {
+    const res = await fetch('/api/health/flags');
+    return res.ok ? await res.json() : null;
+  } catch {
+    return null;
+  }
+}
