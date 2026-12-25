@@ -21,6 +21,7 @@ import * as plannerPrompt from './ai/prompts/planner.v3.js';
 import { createPlanner } from './ai/planner.js';
 import { deadlineFromLocal, evaluatePlan } from './planning/feasibility.js';
 import { annotateStops } from './planning/constraints.js';
+import { buildModifyInput, CURRENT_POSITION_LABEL, factsForPlan, MODIFY_NOTE, planDiff } from './planning/modify.js';
 import { redact } from './security/redact.js';
 
 const latLon = z.object({
@@ -74,6 +75,13 @@ const planConfirmBody = z
     alternativeIndex: z.number().int().nonnegative().optional(),
   })
   .optional();
+const modifyBody = z.object({
+  text: z.string().trim().min(3).max(300),
+  currentPosition: latLon,
+  clientNowIso: z.string().min(1).max(60),
+  // Plan stops already reached on this drive (the client's navigation knows); they are not re-planned.
+  visitedStops: z.number().int().min(0).max(10).optional(),
+});
 const planSwapBody = z.object({
   stopIndex: z.number().int().nonnegative(),
   ref: z.string().trim().min(1).max(50),
@@ -186,6 +194,44 @@ function formatPlanResponse(planId, result) {
     ...(result.options !== undefined ? { options: result.options } : {}),
     ...(result.plan !== undefined ? { plan: result.plan } : {}),
     ...traceFields(result),
+  };
+}
+
+// When the current plan would arrive if driven from here, for the diff's "ETA before". Null if unknown.
+async function currentArrival(mapsProvider, origin, stops, clientNowIso) {
+  try {
+    const route = await mapsProvider.route([
+      { lat: origin.lat, lon: origin.lon },
+      ...stops.map((s) => ({ lat: s.lat, lon: s.lon })),
+    ]);
+    return evaluatePlan({ route, stops, now: new Date(clientNowIso) }).arrivalAt;
+  } catch {
+    return null;
+  }
+}
+
+// A pending plan that changes a saved trip carries its diff against the trip's remaining stops.
+function diffFields(pending, plan) {
+  if (!pending?.modify || !plan) return {};
+  return {
+    tripId: pending.tripId,
+    diff: planDiff({
+      before: pending.modify.before,
+      after: plan,
+      etaBefore: pending.modify.etaBefore,
+      clientNowIso: pending.clientNowIso,
+    }),
+  };
+}
+
+function toTripStopRow(s) {
+  return {
+    label: String(s.label ?? 'Stop').slice(0, 300),
+    lat: s.lat,
+    lon: s.lon,
+    provider: s.provider ?? config.MAPS_PROVIDER,
+    providerPlaceId: s.providerPlaceId ?? null,
+    source: s.source === 'user_entered' ? 'user_entered' : 'provider',
   };
 }
 
@@ -318,6 +364,7 @@ export function createApp({
       clientNowIso: pending.clientNowIso ?? new Date().toISOString(),
       history: pending.state,
       userId: req.userId,
+      ...(pending.modify ? { currentPlan: pending.modify.currentPlan, systemNote: MODIFY_NOTE } : {}),
     });
     if (result.status === 'failed') {
       pendingStore.delete(planId);
@@ -331,7 +378,70 @@ export function createApp({
       model: result.model ?? pending.model ?? null,
       promptVersion: result.promptVersion ?? pending.promptVersion ?? null,
     });
-    return res.status(200).json(formatPlanResponse(planId, result));
+    return res.status(200).json({ ...formatPlanResponse(planId, result), ...diffFields(pending, result.plan) });
+  }));
+
+  // Mid-trip change: re-plan a saved trip from the car's position. The result waits for confirmation
+  // like any plan; confirming it updates this trip instead of creating a new one.
+  app.post('/api/trips/:id/modify', requireSession, planLimiter, ah(async (req, res) => {
+    const id = uuidParam.parse(req.params.id);
+    const body = modifyBody.parse(req.body);
+    const trip = await tripsRepo.getTrip(req.userId, id);
+    if (!trip) {
+      return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Trip not found.' } });
+    }
+    const input = trip.plan
+      ? buildModifyInput(trip.plan, { visitedStops: body.visitedStops ?? 0, rawRequest: trip.rawRequest ?? null })
+      : null;
+    if (!input) {
+      return res.status(409).json({
+        error: { code: 'NO_PLAN', message: 'This trip has no AI-planned stops left to change.' },
+      });
+    }
+
+    const origin = { ...body.currentPosition, label: CURRENT_POSITION_LABEL };
+    const [etaBefore, result] = await Promise.all([
+      currentArrival(mapsProvider, origin, input.remaining, body.clientNowIso),
+      activePlanner.run({
+        userText: body.text,
+        origin,
+        clientNowIso: body.clientNowIso,
+        history: input.history,
+        userId: req.userId,
+        currentPlan: input.currentPlan,
+        systemNote: MODIFY_NOTE,
+      }),
+    ]);
+    if (result.status === 'failed') {
+      return res.status(200).json({ ...formatPlanResponse(null, result), tripId: id });
+    }
+
+    const planId = crypto.randomUUID();
+    const pending = {
+      userId: req.userId,
+      status: result.status,
+      state: result.state ?? null,
+      plan: result.plan ?? null,
+      origin,
+      rawRequest: trip.rawRequest ?? null,
+      clientNowIso: body.clientNowIso,
+      model: result.model ?? null,
+      promptVersion: result.promptVersion ?? null,
+      tripId: id,
+      visitedStops: body.visitedStops ?? 0,
+      modify: {
+        currentPlan: input.currentPlan,
+        before: input.remaining.map((s) => ({
+          label: s.label ?? null,
+          lat: s.lat,
+          lon: s.lon,
+          providerPlaceId: s.providerPlaceId ?? null,
+        })),
+        etaBefore: etaBefore ? new Date(etaBefore).toISOString() : null,
+      },
+    };
+    pendingStore.set(planId, pending);
+    return res.status(200).json({ ...formatPlanResponse(planId, result), tripId: id, ...diffFields(pending, result.plan) });
   }));
 
   app.post('/api/plan/:planId/swap', requireSession, planLimiter, ah(async (req, res) => {
@@ -456,6 +566,7 @@ export function createApp({
       model: pending.model ?? null,
       promptVersion: pending.promptVersion ?? null,
       totalMs: Date.now() - startMs,
+      ...diffFields(pending, updatedPlan),
     });
   }));
 
@@ -515,15 +626,61 @@ export function createApp({
       source: 'provider',
     }));
 
-    const trip = await tripsRepo.createTrip({
-      userId: req.userId,
-      idempotencyKey,
-      rawRequest: pending.rawRequest ?? null,
-      plan: pending.plan,
-      stops: [...originStop, ...planStops],
-      distanceM: toDistanceM(selectedRoute),
-      durationS: toDurationS(selectedRoute),
-    });
+    // The saved plan is what was confirmed (an alternative replaces stops and route), plus the stops'
+    // provider facts, so a later mid-trip change can re-check constraints.
+    const selectedAlt = body?.alternativeIndex !== undefined ? pending.plan.alternatives?.[body.alternativeIndex] : null;
+    const savedPlan = {
+      ...pending.plan,
+      stops: selectedStops,
+      route: selectedRoute,
+      ...(selectedAlt?.feasibility ? { feasibility: selectedAlt.feasibility } : {}),
+      facts: factsForPlan(selectedStops, pending.state?.places),
+    };
+
+    let trip;
+    if (pending.tripId) {
+      // Mid-trip change: same trip, new stops. Kept: the trip's start and stops already driven past.
+      const existing = await tripsRepo.getTrip(req.userId, pending.tripId);
+      if (!existing) {
+        return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Trip not found.' } });
+      }
+      const oldStops = Array.isArray(existing.stops) ? existing.stops : [];
+      const oldPlanCount = Array.isArray(existing.plan?.stops) ? existing.plan.stops.length : 0;
+      const keepCount = Math.min(
+        oldStops.length,
+        Math.max(0, oldStops.length - oldPlanCount) + (pending.visitedStops ?? 0)
+      );
+      const kept = oldStops.slice(0, keepCount).map(toTripStopRow);
+      const stops = [...(kept.length ? kept : originStop), ...planStops];
+      // Totals for the whole trip as now planned; the new plan's own route if that cannot be computed.
+      let totals = selectedRoute;
+      if (stops.length <= 10) {
+        try {
+          totals = await mapsProvider.route(stops.map((s) => ({ lat: s.lat, lon: s.lon })));
+        } catch {
+          totals = selectedRoute;
+        }
+      }
+      trip = await tripsRepo.updateTrip(req.userId, pending.tripId, {
+        plan: savedPlan,
+        stops,
+        distanceM: toDistanceM(totals),
+        durationS: toDurationS(totals),
+      });
+      if (!trip) {
+        return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Trip not found.' } });
+      }
+    } else {
+      trip = await tripsRepo.createTrip({
+        userId: req.userId,
+        idempotencyKey,
+        rawRequest: pending.rawRequest ?? null,
+        plan: savedPlan,
+        stops: [...originStop, ...planStops],
+        distanceM: toDistanceM(selectedRoute),
+        durationS: toDurationS(selectedRoute),
+      });
+    }
 
     pendingStore.delete(planId);
     confirmedPlans.set(confirmCacheKey, { tripId: trip.id, trip });

@@ -6,6 +6,8 @@ export function planToWaypoints(plan, origin) {
       lat: s.lat,
       lon: s.lon,
       label: s.label,
+      // Kept for the legs' tooltip (full address); names on screen are short.
+      ...(s.address ? { address: s.address } : {}),
     })),
   ];
 }
@@ -67,4 +69,30 @@ export function arrivalLine(feasibility, formatTime) {
       : `${arrives} · ${Math.abs(feasibility.slackMin)} min after ${when} deadline`;
   }
   return Number.isFinite(feasibility.totalMin) ? `${arrives} · ${feasibility.totalMin} min total` : arrives;
+}
+
+/**
+ * The "Confirm change" line for a mid-trip change, from the server's diff:
+ * "Added: Elizabeth Ave Pharmacy after Kenmount Gas · ETA 4:11 PM → 4:19 PM · still 11 min before 4:30 PM".
+ * late: the new plan misses the deadline (shown in red).
+ */
+export function changeSummary(diff, formatTime) {
+  if (!diff) return { text: '', late: false };
+  const name = (label) => placeShortLabel({ label }).name;
+  const parts = [];
+  for (const a of diff.added ?? []) parts.push(`Added: ${name(a.label)} after ${name(a.afterLabel)}`);
+  if (diff.removed?.length) parts.push(`Removed: ${diff.removed.map((r) => name(r.label)).join(', ')}`);
+  if (parts.length === 0) parts.push('Same stops');
+  if (diff.etaBefore && diff.etaAfter) parts.push(`ETA ${formatTime(diff.etaBefore)} → ${formatTime(diff.etaAfter)}`);
+  else if (diff.etaAfter) parts.push(`ETA ${formatTime(diff.etaAfter)}`);
+  const late = diff.feasible === false;
+  if (diff.deadline && Number.isFinite(diff.slackMin)) {
+    const min = Math.round(Math.abs(diff.slackMin));
+    parts.push(
+      late
+        ? `${min} min after ${formatTime(diff.deadline)} deadline`
+        : `still ${min} min before ${formatTime(diff.deadline)}`
+    );
+  }
+  return { text: parts.join(' · '), late };
 }
