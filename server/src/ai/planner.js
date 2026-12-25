@@ -21,6 +21,7 @@ import {
   stopDetourM,
 } from '../planning/constraints.js';
 import { fitsCategory, rankPlaces } from '../planning/placeTypes.js';
+import { changesDeadline, currentPlanLine } from '../planning/modify.js';
 
 const RETRY_DELAY_MS = 300;
 
@@ -349,7 +350,8 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
     });
   }
 
-  async function run({ userText, origin, clientNowIso, history, userId = null }) {
+  // currentPlan / systemNote: set when changing a saved plan (POST /api/trips/:id/modify).
+  async function run({ userText, origin, clientNowIso, history, userId = null, currentPlan = null, systemNote = null }) {
     const startMs = Date.now();
     const toolCalls = [];
     // Token counts stay null when the model reports no usage (e.g. fakes in tests).
@@ -413,7 +415,10 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
         ? history.contents.slice()
         : [];
 
-    const userMessage = `Current local time: ${clientNowIso}\nOrigin: origin (${ctx.origin.label})\nRequest: ${userText}`;
+    const planLine = currentPlan ? `Current plan: ${currentPlanLine(currentPlan)}\n` : '';
+    const userMessage = `Current local time: ${clientNowIso}\nOrigin: origin (${ctx.origin.label})\n${planLine}Request: ${userText}`;
+    const system = systemNote ? `${prompt.system}\n\n${systemNote}` : prompt.system;
+    const currentByRef = new Map((currentPlan?.stops ?? []).map((s) => [s.ref, s]));
     const contents = [...priorContents, { role: 'user', parts: [{ text: userMessage }] }];
 
     let lastProposal = null;
@@ -423,7 +428,7 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
       const modelT0 = Date.now();
       try {
         response = await model.generate({
-          system: prompt.system,
+          system,
           contents,
           tools: declarations,
         });
@@ -536,7 +541,8 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
         }
 
         if (name === 'propose_plan') {
-          const { stops: rawStops, deadlineLocalTime, notes } = parsed.data;
+          const { stops: rawStops, notes } = parsed.data;
+          let { deadlineLocalTime } = parsed.data;
           const missingRef = rawStops.find((s) => !ctx.places.has(s.ref));
           if (missingRef) {
             rejectRow('UNKNOWN_REF');
@@ -583,6 +589,27 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
               enforcedBy: 'server',
               reason: groundingIssue.reason,
             });
+          }
+
+          if (currentPlan) {
+            // A kept stop keeps the constraints the model does not restate. openAtArrival always has a
+            // value after validation ('prefer' by default), so a saved 'must' is not loosened by omission.
+            rawStops.forEach((s, i) => {
+              const kept = currentByRef.get(s.ref)?.constraints;
+              if (!kept) return;
+              const merged = { ...kept, ...(s.constraints ?? {}) };
+              if (kept.openAtArrival === 'must') merged.openAtArrival = 'must';
+              rawStops[i] = { ...s, constraints: merged };
+            });
+            // The deadline stays unless the user's words change it ("by 5 pm", "no deadline").
+            const keptDeadline = currentPlan.deadlineLocalTime ?? undefined;
+            if (!changesDeadline(userText) && deadlineLocalTime !== keptDeadline) {
+              deadlineLocalTime = keptDeadline;
+              trace.add({
+                kind: 'deterministic', name: 'deadline', ok: true, ms: 0,
+                summary: keptDeadline ? `deadline kept: ${keptDeadline}` : 'deadline kept: none',
+              });
+            }
           }
 
           // The final destination is always required, whatever the model sent.

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getRoute } from '../api.js';
 import {
+  bearingDeg,
   createOffRouteDetector,
   densify,
   distanceToRouteM,
@@ -17,10 +18,13 @@ const GPS_REFRESH_INTERVAL_MS = 120000;
 const SIM_TICK_MS = 500;
 const SIM_STEP_M = 25;
 const DETOUR_POINT_COUNT = 8;
-const DETOUR_BEARING_DEG = 90;
+// The push is at right angles to the direction of travel, so it is off route whichever way the road runs.
+const DETOUR_SIDE_DEG = 90;
 const DETOUR_OFFSET_M = 150;
 const ARRIVAL_RADIUS_M = 40;
 const MAX_REROUTE_LOG = 10;
+// Driven-trail points kept in memory (never sent or stored). 5000 x 25 m is over 100 km.
+const MAX_TRAIL_POINTS = 5000;
 
 function computeProgress(route, pos) {
   if (!route?.geometry?.length) {
@@ -47,6 +51,11 @@ export function useNavigation({ route, waypoints, source = 'gps', onRouteUpdate 
   const [remainingKm, setRemainingKm] = useState(null);
   const [nextStopIndex, setNextStopIndex] = useState(1);
   const [rerouteLog, setRerouteLog] = useState([]);
+  // Map overlays, this session only: where the car went, the forced-detour fixes, the route before the last reroute.
+  const [trail, setTrail] = useState([]);
+  const [detourSegments, setDetourSegments] = useState([]);
+  const [previousRoute, setPreviousRoute] = useState(null);
+  const [detouring, setDetouring] = useState(false);
 
   const statusRef = useRef('idle');
   const routeRef = useRef(route ?? null);
@@ -128,6 +137,7 @@ export function useNavigation({ route, waypoints, source = 'gps', onRouteUpdate 
         const newRoute = await getRoute([currentPos, ...remainingWaypoints]);
         if (runId !== runIdRef.current || statusRef.current !== 'navigating') return;
 
+        setPreviousRoute(routeRef.current);
         internalLastRouteRef.current = newRoute;
         routeRef.current = newRoute;
         onRouteUpdateRef.current?.(newRoute);
@@ -160,6 +170,7 @@ export function useNavigation({ route, waypoints, source = 'gps', onRouteUpdate 
           simPointsRef.current = densify(newRoute.geometry, SIM_STEP_M);
           simIndexRef.current = simPointsRef.current.length > 1 ? 1 : 0;
           detourRemainingRef.current = 0;
+          setDetouring(false);
         }
       } catch {
         // Keep current route; cooldown prevents spamming provider on transient failures.
@@ -171,7 +182,7 @@ export function useNavigation({ route, waypoints, source = 'gps', onRouteUpdate 
   );
 
   const handleFix = useCallback(
-    (pos, runId) => {
+    (pos, runId, { detour = false } = {}) => {
       if (runId !== runIdRef.current || statusRef.current !== 'navigating') return;
 
       const activeRoute = routeRef.current;
@@ -179,6 +190,14 @@ export function useNavigation({ route, waypoints, source = 'gps', onRouteUpdate 
 
       positionRef.current = pos;
       setPosition(pos);
+      setTrail((prev) => (prev.length >= MAX_TRAIL_POINTS ? [...prev.slice(1), pos] : [...prev, pos]));
+      if (detour) {
+        setDetourSegments((prev) => {
+          if (prev.length === 0) return [[pos]];
+          const last = prev[prev.length - 1];
+          return [...prev.slice(0, -1), [...last, pos]];
+        });
+      }
 
       const progress = computeProgress(activeRoute, pos);
       etaMinRef.current = progress.etaMin;
@@ -239,12 +258,74 @@ export function useNavigation({ route, waypoints, source = 'gps', onRouteUpdate 
     setStreak(0);
     setEtaMin(null);
     setRemainingKm(null);
+    // The trail and detour stay visible after Stop; the previous route does not.
+    setPreviousRoute(null);
+    setDetouring(false);
     setNavStatus('idle');
   }, [clearTimersAndWatch, setNavStatus]);
+
+  // A new route that has nothing to do with the last drive: forget its overlays.
+  const clearTrail = useCallback(() => {
+    setTrail([]);
+    setDetourSegments([]);
+    setPreviousRoute(null);
+  }, []);
 
   const forceDetour = useCallback(() => {
     if (activeSourceRef.current !== 'simulated' || statusRef.current !== 'navigating') return;
     detourRemainingRef.current = DETOUR_POINT_COUNT;
+    setDetouring(true);
+    // A new red segment, starting where the car left the route.
+    const from = positionRef.current;
+    setDetourSegments((prev) => [...prev, from ? [from] : []]);
+  }, []);
+
+  /**
+   * Mid-trip change: switch to a confirmed new plan without stopping. newWaypoints[0] is where the
+   * new route starts (the car when the change was requested). The old route becomes "previous".
+   */
+  const replaceRoute = useCallback((newRoute, newWaypoints) => {
+    if (!newRoute?.geometry?.length || !Array.isArray(newWaypoints) || newWaypoints.length < 2) return;
+    const navigating = statusRef.current === 'navigating';
+    if (navigating) setPreviousRoute(routeRef.current);
+    internalLastRouteRef.current = newRoute;
+    routeRef.current = newRoute;
+    waypointsRef.current = newWaypoints;
+    nextStopIndexRef.current = 1;
+    setNextStopIndex(1);
+    if (!navigating) return;
+
+    detectorRef.current.reset();
+    setOffRoute(false);
+    setStreak(0);
+    detourRemainingRef.current = 0;
+    setDetouring(false);
+    const pos = positionRef.current;
+    const progress = pos ? computeProgress(newRoute, pos) : null;
+    const etaNow = progress
+      ? progress.etaMin
+      : Number.isFinite(newRoute.durationS) ? Math.max(0, Math.round(newRoute.durationS / 60)) : 0;
+    etaMinRef.current = etaNow;
+    setEtaMin(etaNow);
+    if (progress) setRemainingKm(progress.remainingKm);
+
+    if (activeSourceRef.current === 'simulated') {
+      // Carry on from the point of the new route nearest the car, not from its start.
+      const points = densify(newRoute.geometry, SIM_STEP_M);
+      let nearest = 0;
+      if (pos) {
+        let best = Infinity;
+        points.forEach((p, i) => {
+          const d = haversineM(pos, p);
+          if (d < best) {
+            best = d;
+            nearest = i;
+          }
+        });
+      }
+      simPointsRef.current = points;
+      simIndexRef.current = Math.min(nearest + 1, points.length);
+    }
   }, []);
 
   const start = useCallback(
@@ -273,6 +354,10 @@ export function useNavigation({ route, waypoints, source = 'gps', onRouteUpdate 
       setOffRoute(false);
       setStreak(0);
       setRerouteLog([]);
+      setTrail([]);
+      setDetourSegments([]);
+      setPreviousRoute(null);
+      setDetouring(false);
 
       const initTotalM = routeLengthM(activeRoute.geometry);
       const initEtaMin = Number.isFinite(activeRoute.durationS)
@@ -339,12 +424,17 @@ export function useNavigation({ route, waypoints, source = 'gps', onRouteUpdate 
         let nextPos = pts[idx];
         simIndexRef.current = idx + 1;
 
-        if (detourRemainingRef.current > 0) {
-          nextPos = offsetM(nextPos, DETOUR_BEARING_DEG, DETOUR_OFFSET_M);
+        const detour = detourRemainingRef.current > 0;
+        if (detour) {
+          const prev = pts[Math.max(0, idx - 1)];
+          const next = pts[Math.min(pts.length - 1, idx + 1)];
+          const travel = prev === next ? 0 : bearingDeg(prev, next);
+          nextPos = offsetM(nextPos, (travel + DETOUR_SIDE_DEG) % 360, DETOUR_OFFSET_M);
           detourRemainingRef.current -= 1;
+          if (detourRemainingRef.current === 0) setDetouring(false);
         }
 
-        handleFix(nextPos, runId);
+        handleFix(nextPos, runId, { detour });
       };
 
       stepSimulation();
@@ -369,8 +459,15 @@ export function useNavigation({ route, waypoints, source = 'gps', onRouteUpdate 
     remainingKm,
     nextStopIndex,
     rerouteLog,
+    trail,
+    detourSegments,
+    previousRoute,
+    detouring,
+    detourOffsetM: DETOUR_OFFSET_M,
     start,
     stop,
     forceDetour,
+    replaceRoute,
+    clearTrail,
   };
 }

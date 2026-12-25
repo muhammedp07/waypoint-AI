@@ -206,3 +206,13 @@ export function offsetM(point, bearingDeg, metres) {
 
   return { lat: toDeg(lat2), lon: toDeg(lon2) };
 }
+
+// Initial compass bearing from a to b, 0-360 degrees (0 = north, 90 = east).
+export function bearingDeg(a, b) {
+  const lat1 = toRad(a.lat);
+  const lat2 = toRad(b.lat);
+  const dLon = toRad(b.lon - a.lon);
+  const y = Math.sin(dLon) * Math.cos(lat2);
+  const x = Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLon);
+  return (toDeg(Math.atan2(y, x)) + 360) % 360;
+}

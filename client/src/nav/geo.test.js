@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  bearingDeg,
   createOffRouteDetector,
   densify,
   distanceToRouteM,
@@ -122,4 +123,18 @@ test('remainingM decreases as t increases', () => {
   assert.ok(Math.abs(r0 - total) < 0.01);
   assert.ok(r0 > rHalf && rHalf > r1 && r1 > rEnd);
   assert.equal(rEnd, 0);
+});
+
+test('bearingDeg: compass bearing, and a right-angle push leaves an east-west route', () => {
+  const a = { lat: 47.56, lon: -52.71 };
+  assert.ok(Math.abs(bearingDeg(a, offsetM(a, 0, 500)) - 0) < 0.5 || Math.abs(bearingDeg(a, offsetM(a, 0, 500)) - 360) < 0.5);
+  assert.ok(Math.abs(bearingDeg(a, offsetM(a, 90, 500)) - 90) < 0.5);
+  assert.ok(Math.abs(bearingDeg(a, offsetM(a, 270, 500)) - 270) < 0.5);
+  // Driving west: pushing 90 deg (east) stays on the line, pushing at travel + 90 does not.
+  const b = offsetM(a, 270, 2000);
+  const mid = offsetM(a, 270, 1000);
+  const geometry = [[a.lat, a.lon], [b.lat, b.lon]];
+  assert.ok(distanceToRouteM(offsetM(mid, 90, 150), geometry).distanceM < 5);
+  const side = (bearingDeg(a, b) + 90) % 360;
+  assert.ok(Math.abs(distanceToRouteM(offsetM(mid, side, 150), geometry).distanceM - 150) < 2);
 });

@@ -90,3 +90,32 @@ test('AI outage: planner unavailable, typed text kept, manual entry still works'
   await expect(page.getByTestId('dest-input')).toBeEnabled();
   await expect(page.getByTestId('use-location')).toBeEnabled();
 });
+
+test('mid-trip change: add a pharmacy after the gas station, same trip in history', async ({ page, context }) => {
+  await startFromMyLocation(page, context);
+  await askAi(page, 'take me to the mall and stop for gas');
+  await page.getByTestId('ai-option').filter({ hasText: 'Avalon Mall' }).click();
+  await page.getByTestId('plan-confirm').click();
+  await expect(page.getByTestId('trip-saved')).toContainText('Trip saved');
+  await expect(page.getByTestId('history-item')).toHaveCount(1);
+
+  await page.getByTestId('change-plan-input').fill('add a pharmacy after the gas station, keep my deadline');
+  await page.getByTestId('change-plan-submit').click();
+
+  const diff = page.getByTestId('change-diff');
+  await expect(diff.getByTestId('change-summary')).toContainText(/Added: .*Pharmacy after .*Gas/);
+  await expect(diff.getByTestId('change-summary')).toContainText(/ETA .* → /);
+  await diff.getByTestId('change-confirm').click();
+  await expect(page.getByTestId('change-saved')).toBeVisible();
+
+  // Still ONE trip: the same one, now start -> gas -> pharmacy -> Avalon Mall (3 stops after the start).
+  const items = page.getByTestId('history-item');
+  await expect(items).toHaveCount(1);
+  await expect(items.first()).toContainText(/My location → [^→]*Gas[^→]* → [^→]*Pharmacy → Avalon Mall/);
+  await expect(page.getByTestId('route-legs').locator('li')).toHaveCount(3);
+
+  // Saved on the server, not only in the page: same after a reload.
+  await page.reload();
+  await expect(items).toHaveCount(1);
+  await expect(items.first()).toContainText(/My location → [^→]*Gas[^→]* → [^→]*Pharmacy → Avalon Mall/);
+});

@@ -37,7 +37,7 @@ cd e2e && npm install && npx playwright install chromium && npm test   # browser
 ```
 
 - Eval cases cover ambiguity, ordering, deadlines, malformed tool output, hallucination, prompt injection (place data and user text), timeouts, provider outages, location denial, typos and mid-trip changes. Results, metrics (task success, tool-call correctness, clarification precision/recall, p50/p95 latency, tokens) and the model id are in [docs/TEST_CASES.md](docs/TEST_CASES.md). Live results are recorded as they came back, failures included.
-- E2E (`e2e/`, Playwright, Chromium) drives the real client and server through four journeys: location denied with typed addresses, AI clarification then confirm and delete, a deadline conflict with alternatives, and an AI outage. The server runs with test-only fakes (`MAPS_PROVIDER=fake`, `AI_PROVIDER=fake`) on ports 3101/4174, so no Google or Gemini calls and no browser key are needed; only Postgres is real.
+- E2E (`e2e/`, Playwright, Chromium) drives the real client and server through five journeys: location denied with typed addresses, AI clarification then confirm and delete, a deadline conflict with alternatives, an AI outage, and a mid-trip change (add a pharmacy after the gas station; history still holds one trip). The server runs with test-only fakes (`MAPS_PROVIDER=fake`, `AI_PROVIDER=fake`) on ports 3101/4174, so no Google or Gemini calls and no browser key are needed; only Postgres is real.
 - CI (`.github/workflows/ci.yml`) runs server tests, the offline eval, client tests, the client build and the e2e suite (against a `postgres:16` service) on every push and pull request. It needs no secrets. On e2e failure the HTML report is uploaded as an artifact.
 - Nothing in `npm test` or `eval:offline` calls a paid API.
 
@@ -55,6 +55,8 @@ cd e2e && npm install && npx playwright install chromium && npm test   # browser
 - Server-enforced clarification: generic destinations with multiple matches always ask the user, even if the model tries to guess.
 - Plans are saved only after explicit user confirmation.
 - Live navigation: GPS watch or labeled simulated drive, off-route detection (50 m, 3 consecutive fixes), automatic reroute (max 1 per 20 s), progress-based ETA with periodic provider refresh. Positions stay in the browser and are not stored.
+- Reroute on the map (legend in the corner): blue is the current route (after a reroute it starts at the car), dashed grey is the route before the last reroute (until the next one or Stop), solid grey is where the car has driven this session (memory only), red dots are the fixes of a forced detour. "Force detour" pushes the simulated car 150 m to the side of its direction of travel and shows "Simulated detour: car pushed 150 m off route"; the reroute toast reads "Rerouted: ETA 7 → 8 min (off route)".
+- Mid-trip change: see [Acceptance scenarios](#acceptance-scenarios).
 - Grounding rule: the model may not introduce place names the user never mentioned; the server asks instead.
 - Nearby stops can be swapped among verified alternatives; swaps are recomputed deterministically.
 - Prompt-injection resistance (Capability J): tool allow-list and place refs, sanitized third-party place text, URL-stripped plan notes, redacted logs, a per-user planner rate limit, a least-privilege DB role and data retention. See [docs/SECURITY.md](docs/SECURITY.md).
@@ -66,6 +68,12 @@ cd e2e && npm install && npx playwright install chromium && npm test   # browser
 - `DEMO_FAIL_TOOL=<tool name>` (e.g. `search_nearby_places`): the first 2 executions of that tool fail with a simulated outage (`PROVIDER_UNAVAILABLE`, "Simulated outage (demo)"). That outlasts the planner's single internal retry, so the model must recover; the Agent trace shows the failed row as "simulated outage (demo)". The server logs `[demo] simulated failure for <tool>` at startup.
 - Simulated drive: a labeled "Simulated" navigation mode with a "Force detour" button.
 - `MAPS_PROVIDER=fake`, `AI_PROVIDER=fake`: test-only fixture maps and rule-based model used by the e2e suite.
+
+## Acceptance scenarios
+- **Mid-trip change: implemented.** "Add a pharmacy after the gas station, but keep my arrival deadline."
+  - How it works: `POST /api/trips/:id/modify` re-plans the saved trip from the car's position. The remaining stops are given to the planner as refs, with the same resume path as an answered clarification (eval case 14). The saved deadline is kept unless the request names a new time or drops it, and a trace row says so. The server returns the proposed plan plus a diff: added stops and what they follow, removed stops, ETA before and after, deadline, feasible, slack. Confirming updates the same trip (stops replaced in one transaction, start and stops already driven past kept); it does not create a new one. The first plan's stop facts (accessible parking, opening hours) are saved with it, so constraints are re-checked honestly.
+  - Demo (fake providers, no API keys): start the server with `MAPS_PROVIDER=fake AI_PROVIDER=fake`. Click Use my location, ask "take me to the mall and stop for gas before 11:30 pm", pick Avalon Mall and Confirm. Click Simulate. In the Navigate card, type "add a pharmacy after the gas station, keep my deadline" into Change plan. The card shows "Added: <pharmacy> after Kenmount Gas · ETA … → … · still N min before 11:30 PM" (the pharmacy is the one with the smallest detour from where the car is) (red if the deadline would be missed). Click Confirm change: the drive continues from the car on the new route, and History still shows one trip, now with the pharmacy. With Gemini, "Take me to Avalon Mall and stop for gas, I need to be there by 5:30 pm" works the same way.
+  - Covered by `server/tests/modify.test.js` and the e2e journey "mid-trip change".
 
 ## Screenshots to capture
 Not committed yet. Capture these into `docs/img/`:
@@ -87,7 +95,8 @@ All endpoints except `/api/health`, `/api/health/db`, `/api/health/flags` and `P
 - `POST /api/places/nearby` — Searches nearby places by category around a coordinate within a radius.
 - `POST /api/plan` — Runs the AI trip planner and returns `needs_clarification`, `awaiting_confirmation`, or `failed` with `fallback: "manual_entry"`. Every response (also `/answer` and `/swap`) includes `trace` (redacted step rows), `model`, `promptVersion` and `totalMs`.
 - `POST /api/plan/:planId/answer` — Resumes a pending clarification plan with `{ ref }` or `{ text }`.
-- `POST /api/plan/:planId/confirm` — Saves an `awaiting_confirmation` plan as a trip (`Idempotency-Key` required; stops sourced as `provider`) and deletes the pending plan.
+- `POST /api/plan/:planId/confirm` — Saves an `awaiting_confirmation` plan as a trip (`Idempotency-Key` required; stops sourced as `provider`) and deletes the pending plan. For a plan from `/modify`, it updates that trip instead of creating one.
+- `POST /api/trips/:id/modify` — Mid-trip change for a saved AI trip: `{ text (3-300), currentPosition: { lat, lon }, clientNowIso, visitedStops? }`. Same response as `/api/plan` plus `tripId` and `diff: { added: [{ label, afterLabel }], removed: [{ label }], etaBefore, etaAfter, deadline, feasible, slackMin }`. 404 for another user's trip, 409 `NO_PLAN` if the trip has no AI plan.
 - `POST /api/trips` — Saves a trip with 2–10 stops (`Idempotency-Key` required).
 - `GET /api/trips` — Lists saved trips for the current session user.
 - `GET /api/trips/:id` — Returns a single saved trip and its stops if owned by the current user.

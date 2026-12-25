@@ -122,6 +122,45 @@ export async function createTrip({
   }
 }
 
+// Mid-trip change: new plan, totals and stops for an existing trip, in one transaction.
+// Returns null when the trip does not exist or belongs to another user.
+export async function updateTrip(userId, tripId, { plan = null, stops = [], distanceM = null, durationS = null }) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const updated = await client.query(
+      `UPDATE trips
+       SET plan = $3, distance_m = $4, duration_s = $5, updated_at = now()
+       WHERE id = $1 AND user_id = $2
+       RETURNING id, user_id, idempotency_key, raw_request, status, plan, deadline_at, distance_m, duration_s, created_at, updated_at`,
+      [tripId, userId, plan == null ? null : JSON.stringify(plan), distanceM, durationS]
+    );
+    if (updated.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return null;
+    }
+    await client.query('DELETE FROM stops WHERE trip_id = $1', [tripId]);
+    const insertedStops = [];
+    for (let i = 0; i < stops.length; i += 1) {
+      const stop = stops[i];
+      const stopResult = await client.query(
+        `INSERT INTO stops (trip_id, position, label, lat, lon, provider, provider_place_id, source)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         RETURNING id, trip_id, position, label, lat, lon, provider, provider_place_id, source`,
+        [tripId, i, stop.label, stop.lat, stop.lon, stop.provider, stop.providerPlaceId ?? null, stop.source]
+      );
+      insertedStops.push(mapStop(stopResult.rows[0]));
+    }
+    await client.query('COMMIT');
+    return mapTrip(updated.rows[0], insertedStops);
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 export async function listTrips(userId) {
   const { rows } = await pool.query(
     `SELECT id, user_id, idempotency_key, raw_request, status, plan, deadline_at, distance_m, duration_s, created_at, updated_at

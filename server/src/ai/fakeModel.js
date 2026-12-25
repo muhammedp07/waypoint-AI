@@ -3,7 +3,8 @@
 import { AiError } from '../errors.js';
 import { UNVERIFIABLE } from '../planning/constraints.js';
 
-const REQUEST_RE = /^Current local time: (\S+)\nOrigin: .*\nRequest: ([\s\S]*)$/;
+const REQUEST_RE = /^Current local time: (\S+)\nOrigin: .*\n(?:Current plan: (.*)\n)?Request: ([\s\S]*)$/;
+const PLAN_STOP_RE = /(p\d+) ([a-z_]+)( \(optional\))? "[^"]*"/g;
 const USER_CHOSE_RE = /^User chose (\S+)$/i;
 const LOCAL_TIME_RE = /T(\d{2}):(\d{2})/;
 const DEFAULT_RADIUS_M = 5000;
@@ -11,20 +12,40 @@ const MAX_RADIUS_M = 20000;
 
 const call = (name, args = {}) => ({ name, args });
 
+// 'p1 gas_station "Kenmount Gas" -> p2 destination "Avalon Mall"; deadline 17:30' (see planning/modify.js).
+function parsePlanLine(line) {
+  if (!line) return null;
+  const stops = [...line.matchAll(PLAN_STOP_RE)].map((m) => ({ ref: m[1], category: m[2], required: !m[3] }));
+  const deadline = /; deadline (\d{2}:\d{2})$/.exec(line)?.[1] ?? null;
+  return { stops, deadlineLocalTime: deadline };
+}
+
 // The planner's own user message, plus every call made and tool result returned since it.
+// firstRequest: the earliest request of the conversation (for a deadline given before a clarification).
 function readTurn(contents) {
+  const requestAt = (c) => {
+    const text = c?.parts?.find((p) => typeof p?.text === 'string')?.text;
+    return typeof text === 'string' ? REQUEST_RE.exec(text) : null;
+  };
+  const first = contents.map(requestAt).find(Boolean);
   for (let i = contents.length - 1; i >= 0; i -= 1) {
-    const text = contents[i]?.parts?.find((p) => typeof p?.text === 'string')?.text;
-    const match = typeof text === 'string' ? REQUEST_RE.exec(text) : null;
+    const match = requestAt(contents[i]);
     if (!match) continue;
     const parts = contents.slice(i + 1).flatMap((c) => c.parts ?? []);
     const calls = parts.filter((p) => p?.functionCall).map((p) => p.functionCall);
     const results = parts
       .filter((p) => p?.functionResponse)
       .map((p) => ({ name: p.functionResponse.name, result: p.functionResponse.response?.result }));
-    return { nowIso: match[1], request: match[2].trim(), calls, results };
+    return {
+      nowIso: match[1],
+      request: match[3].trim(),
+      currentPlan: parsePlanLine(match[2]),
+      firstRequest: first ? first[3].trim() : match[3].trim(),
+      calls,
+      results,
+    };
   }
-  return { nowIso: null, request: '', calls: [], results: [] };
+  return { nowIso: null, request: '', currentPlan: null, firstRequest: '', calls: [], results: [] };
 }
 
 function refsOf(result) {
@@ -69,7 +90,7 @@ export function parseMaxDetour(text) {
 
 const isError = (r) => Boolean(r?.result && typeof r.result === 'object' && !Array.isArray(r.result) && r.result.error);
 
-function nextCall({ nowIso, request, calls, results: allResults }) {
+function nextCall({ nowIso, request, currentPlan, firstRequest, calls, results: allResults }) {
   const text = request.toLowerCase();
 
   if (text.includes('simulate timeout')) {
@@ -92,11 +113,31 @@ function nextCall({ nowIso, request, calls, results: allResults }) {
     const chosenRef = chose[1];
     if (step === 0) return call('search_nearby_places', { category: 'gas_station', nearRef: chosenRef });
     const gasRef = refsOf(results[0].result)[0];
+    const deadlineLocalTime = parseDeadline(String(firstRequest).toLowerCase());
     return call('propose_plan', {
       stops: [
         { ref: gasRef, category: 'gas_station', required: true },
         { ref: chosenRef, required: true },
       ],
+      ...(deadlineLocalTime ? { deadlineLocalTime } : {}),
+    });
+  }
+
+  // Mid-trip change (acceptance scenario): a pharmacy right after the gas stop, everything else kept.
+  if (text.includes('add a pharmacy') && currentPlan?.stops?.length) {
+    const gas = currentPlan.stops.find((s) => s.category === 'gas_station');
+    if (step === 0) return call('search_nearby_places', { category: 'pharmacy', nearRef: gas?.ref ?? 'origin' });
+    const pharmacyRef = refsOf(results[0].result)[0];
+    const stops = currentPlan.stops.map((s) => ({
+      ref: s.ref,
+      ...(s.category !== 'destination' && s.category !== 'stop' ? { category: s.category } : {}),
+      required: s.required,
+    }));
+    const at = gas ? stops.findIndex((s) => s.ref === gas.ref) + 1 : stops.length - 1;
+    stops.splice(at, 0, { ref: pharmacyRef, category: 'pharmacy', required: true });
+    return call('propose_plan', {
+      stops,
+      ...(currentPlan.deadlineLocalTime ? { deadlineLocalTime: currentPlan.deadlineLocalTime } : {}),
     });
   }
 
