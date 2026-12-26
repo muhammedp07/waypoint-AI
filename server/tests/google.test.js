@@ -49,8 +49,10 @@ test('route parses durations and decodes polyline into [[lat, lon], ...]', async
         ],
       }),
     async () => {
+      // Two legs: one per pair of waypoints.
       const result = await route([
         { lat: 47.56, lon: -52.71 },
+        { lat: 47.57, lon: -52.72 },
         { lat: 47.58, lon: -52.74 },
       ]);
       assert.equal(result.distanceM, 12346);
@@ -162,6 +164,56 @@ test('route throws PROVIDER_MALFORMED when required fields are missing', async (
           return true;
         }
       );
+    }
+  );
+});
+
+const GOOD_ROUTE = {
+  distanceMeters: 3000,
+  duration: '300s',
+  staticDuration: '280s',
+  polyline: { encodedPolyline: SAMPLE_POLYLINE },
+};
+const TWO_POINTS = [
+  { lat: 47.56, lon: -52.71 },
+  { lat: 47.58, lon: -52.73 },
+];
+
+test('route: malformed legs or polyline are PROVIDER_MALFORMED, never a TypeError', async () => {
+  const bad = [
+    { legs: 'not-an-array' },
+    { legs: undefined },
+    { legs: [] }, // one leg expected for two waypoints
+    { legs: [null] },
+    { legs: [{ distanceMeters: 'far', duration: '300s' }] },
+    { legs: [{ distanceMeters: 3000, duration: 'soon' }] },
+    { legs: [{ distanceMeters: Number.NaN, duration: '300s' }] },
+    { legs: [{ distanceMeters: 3000, duration: '300s' }], polyline: { encodedPolyline: 42 } },
+    { legs: [{ distanceMeters: 3000, duration: '300s' }], distanceMeters: '3000' },
+  ];
+  for (const patch of bad) {
+    await withStubbedFetch(
+      async () => jsonResponse({ routes: [{ ...GOOD_ROUTE, ...patch }] }),
+      async () => {
+        await assert.rejects(
+          () => route(TWO_POINTS),
+          (err) => {
+            assert.ok(err instanceof ProviderError, `${JSON.stringify(patch)}: ${err?.name} ${err?.message}`);
+            assert.equal(err.code, 'PROVIDER_MALFORMED');
+            return true;
+          }
+        );
+      }
+    );
+  }
+});
+
+test('route: a leg with zero distance (omitted by proto3 JSON) is 0, not malformed', async () => {
+  await withStubbedFetch(
+    async () => jsonResponse({ routes: [{ ...GOOD_ROUTE, legs: [{ duration: '0s' }] }] }),
+    async () => {
+      const result = await route(TWO_POINTS);
+      assert.deepEqual(result.legs, [{ distanceM: 0, durationS: 0 }]);
     }
   );
 });

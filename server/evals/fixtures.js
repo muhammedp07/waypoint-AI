@@ -165,7 +165,8 @@ export function createFixtureMaps({ routeMalformed = false, nearbyFailTimes = 0 
 
     async geocode(text) {
       calls.geocode.push(text);
-      const q = normalize(text).replace(/^(the|a|an) /, '');
+      // Case-insensitive; a leading "the " / "to the " / "to " is ignored ("To the Mall" = "mall").
+      const q = normalize(text).replace(/^to /, '').replace(/^(the|a|an) /, '');
       if (q === 'mall' || q === 'malls' || q === 'shopping centre' || q === 'shopping center') {
         return [{ ...AVALON_MALL }, { ...VILLAGE_MALL }];
       }

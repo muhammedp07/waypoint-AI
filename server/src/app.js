@@ -634,6 +634,8 @@ export function createApp({
       stops: selectedStops,
       route: selectedRoute,
       ...(selectedAlt?.feasibility ? { feasibility: selectedAlt.feasibility } : {}),
+      // "Keep all stops, arrive at HH:MM": the confirmed plan has that later deadline.
+      ...(selectedAlt?.deadlineLocalTime ? { deadlineLocalTime: selectedAlt.deadlineLocalTime } : {}),
       facts: factsForPlan(selectedStops, pending.state?.places),
     };
 

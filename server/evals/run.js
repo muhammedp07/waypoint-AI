@@ -412,6 +412,38 @@ function renderSection(run) {
   return lines.join('\n');
 }
 
+// Live run 3, listed as recorded, with what its passes hid and what changed since.
+function renderRun3(run3, live) {
+  if (!run3) return [];
+  const passed = run3.cases.filter((r) => outcomeOf(r) === 'pass').length;
+  return [
+    '## Live run 3',
+    '',
+    `Kept in \`server/evals/results-live-run3.json\` (model \`${run3.model}\`, prompt \`${run3.promptVersion}\`, ${run3.date}). Score as recorded: **${passed}/${run3.cases.length}**. Listed as it ran, under the checks of the time.`,
+    ...(live && live.date === run3.date
+      ? ['', '_The latest live results above are this run. Run `npm run eval:live` to score the current checks._']
+      : []),
+    '',
+    renderSection(run3),
+    '',
+    '**What this run hid.** Two passes were weaker than they look:',
+    '',
+    '- **#6 malformed route** passed, but the malformed route was never reported as malformed. The route normalizer called `.map` on the provider\'s `legs: "not-an-array"`, so every `compute_route` threw a TypeError. That surfaced as `TOOL_ERROR` (and `PROVIDER_ERROR` inside `propose_plan`), and the model retried until `MAX_STEPS_EXCEEDED`. The check only asked for "some tool error".',
+    '- **#16 headline brief** passed with a single cafe stop. The case text asked only for a coffee shop, so a plan without the gas stop or Avalon Mall could not fail it.',
+    '',
+    'Also in this run: **#4** failed visibly with 0 alternatives (the model marked every stop required, and only optional stops could be dropped), and **#3** passed with Water Street Pharmacy, the larger detour after the gas stop (the check looked at categories only).',
+    '',
+    '**Fixed since:**',
+    '',
+    '- Routes are validated in the Google adapter and in `normalizeRoute` (legs array, finite numbers) and reported as `PROVIDER_MALFORMED`, never a TypeError. The planner stops when the same tool fails with the same code twice in a row (status failed, fallback manual entry, trace "stopped: repeated PROVIDER_MALFORMED"). #6 now requires `PROVIDER_MALFORMED`, no `TOOL_ERROR` / `PROVIDER_ERROR`, and no `MAX_STEPS_EXCEEDED`.',
+    '- #16 is now the whole brief (gas, a quiet coffee shop with accessible parking, Avalon Mall before 4:30) and must have a gas_station stop, a cafe stop and Avalon Mall last, plus the earlier checks.',
+    '- Infeasible plans always get alternatives, computed in code: drop an optional stop; if none is optional, drop a requested stop (labelled "removes a stop you asked for"); keep all stops and arrive at the earliest feasible time; swap to a lower-detour place when that fits.',
+    '- Code picks which nearby result each stop uses (category fit, must constraints, preferences, detour from the stop before, rating), unless the user named the place. #3 asserts the lowest-detour pharmacy.',
+    '- Every case where the user named a destination asserts it is the last stop, and a plan that leaves it out is sent back to the model ("destination missing: <name>").',
+    '',
+  ];
+}
+
 function renderFirstLiveRun(run1, live) {
   if (!run1) return [];
   const passed = run1.cases.filter((r) => outcomeOf(r) === 'pass').length;
@@ -438,6 +470,7 @@ function renderDoc() {
   const offline = readResults('offline');
   const live = readResults('live');
   const run1 = readResults('live-run1');
+  const run3 = readResults('live-run3');
   const out = [
     '# Test cases and evaluation results',
     '',
@@ -458,6 +491,7 @@ function renderDoc() {
     '',
     live ? renderSection(live) : '_Not run yet. Run `npm run eval:live` with `GEMINI_API_KEY` set._',
     '',
+    ...renderRun3(run3, live),
     ...renderFirstLiveRun(run1, live),
   ];
   fs.mkdirSync(fileURLToPath(new URL('../../docs/', import.meta.url)), { recursive: true });

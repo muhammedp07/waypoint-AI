@@ -239,14 +239,12 @@ test('planner keeps the saved deadline when the model drops it, unless the user 
     deadlineLocalTime: '17:30',
   };
   const input = buildModifyInput(plan);
-  // A model that forgets the deadline.
+  // A model that forgets the deadline. buildModifyInput re-registers the stops: p1 gas, p2 the mall.
   const run = (userText) => {
-    let step = 0;
     const model = {
       name: 'scripted',
       async generate() {
-        step += 1;
-        const c = { name: 'propose_plan', args: { stops: [{ ref: 'p1', required: true }] } };
+        const c = { name: 'propose_plan', args: { stops: [{ ref: 'p2', required: true }] } };
         return { modelContent: { role: 'model', parts: [{ functionCall: c }] }, calls: [c] };
       },
     };

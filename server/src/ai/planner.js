@@ -22,6 +22,9 @@ import {
 } from '../planning/constraints.js';
 import { fitsCategory, rankPlaces } from '../planning/placeTypes.js';
 import { changesDeadline, currentPlanLine } from '../planning/modify.js';
+import { detourText, placeName, rankStopCandidates, userNamedPlace } from '../planning/selection.js';
+import { destinationName, includesDestination, namedDestination } from '../planning/destination.js';
+import { detourM, isPoint } from '../planning/geo.js';
 
 const RETRY_DELAY_MS = 300;
 
@@ -257,6 +260,96 @@ function buildStop(ctx, place, { category, required, durationMin, constraints })
   };
 }
 
+// Code, not the model, picks which result of a nearby search each stop uses: the top-ranked candidate
+// of that search (category fit, must constraints, preferences, detour from the stop before, rating).
+// Kept as the model sent it: a place the user named in their own words or chose from a clarification.
+// Returns the stops and the picks that differ from the model's choice.
+function selectNearbyStops(stops, arrivals, ctx, userText) {
+  const lastIdx = stops.length - 1;
+  const destination = stops[lastIdx];
+  const used = new Set(stops.map((s) => s.ref));
+  const picks = [];
+  const out = [];
+  let prev = ctx.origin;
+  stops.forEach((stop, i) => {
+    let chosen = stop;
+    const call = nearbyCallFor(ctx, stop.ref);
+    const modelPlace = ctx.places.get(stop.ref) ?? stop;
+    if (call && !ctx.userChosenRefs.has(stop.ref) && !userNamedPlace(modelPlace, userText)) {
+      const candidates = call.items
+        .map((item) => ctx.places.get(item.ref))
+        .filter((p) => p && (p.ref === stop.ref || !used.has(p.ref)));
+      const ranked = rankStopCandidates(candidates, {
+        category: stop.category ?? call.category ?? null,
+        constraints: stop.constraints,
+        arrivalAt: arrivals[i],
+        isDestination: i === lastIdx,
+        origin: ctx.origin,
+        prev,
+        destination,
+      });
+      const best = ranked[0];
+      if (best && best.place.ref !== stop.ref) {
+        used.delete(stop.ref);
+        used.add(best.place.ref);
+        picks.push({
+          stopIndex: i,
+          from: placeName(modelPlace.label),
+          to: placeName(best.place.label),
+          fromDetourM: ranked.find((r) => r.place.ref === stop.ref)?.detourM ?? null,
+          toDetourM: best.detourM,
+        });
+        chosen = buildStop(ctx, best.place, {
+          category: stop.category,
+          required: stop.required,
+          durationMin: stop.durationMin,
+          constraints: stop.constraints,
+        });
+      }
+    }
+    out.push(chosen);
+    prev = chosen;
+  });
+  return { stops: out, picks };
+}
+
+// Per stop (destination excluded): same-search candidates with a smaller detour than the stop has
+// now, best first, that meet its must constraints. Used for "swap" alternatives of an infeasible plan.
+function lowerDetourCandidates(stops, arrivals, ctx) {
+  const lastIdx = stops.length - 1;
+  const destination = stops[lastIdx];
+  const used = new Set(stops.map((s) => s.ref));
+  return stops.map((stop, i) => {
+    if (i === lastIdx) return [];
+    const call = nearbyCallFor(ctx, stop.ref);
+    const prev = i === 0 ? ctx.origin : stops[i - 1];
+    if (!call || !isPoint(prev) || !isPoint(destination) || !isPoint(stop)) return [];
+    const current = detourM(prev, stop, destination);
+    const ranked = rankStopCandidates(
+      call.items.map((item) => ctx.places.get(item.ref)).filter((p) => p && !used.has(p.ref)),
+      {
+        category: stop.category ?? call.category ?? null,
+        constraints: stop.constraints,
+        arrivalAt: arrivals[i],
+        isDestination: false,
+        origin: ctx.origin,
+        prev,
+        destination,
+      }
+    );
+    return ranked
+      .filter((r) => r.mustFails === 0 && fitsCategory(r.place, stop.category ?? call.category ?? null))
+      .filter((r) => Number.isFinite(r.detourM) && r.detourM < current - 100)
+      .sort((a, b) => a.detourM - b.detourM)
+      .map((r) => buildStop(ctx, r.place, {
+        category: stop.category,
+        required: stop.required,
+        durationMin: stop.durationMin,
+        constraints: stop.constraints,
+      }));
+  });
+}
+
 // A stop that does not verifiably meet a 'must' constraint is swapped for the best-ranked result of
 // the same nearby search that does (checked at the original arrival time; re-checked after re-routing).
 // Only places of the same kind qualify: if none meets the constraint the stop is kept and the plan
@@ -423,6 +516,21 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
 
     let lastProposal = null;
 
+    // The same tool failing with the same code twice in a row will not recover: stop instead of
+    // spending the rest of the step budget (e.g. a provider that keeps sending a malformed route).
+    const repeatedFailureCode = () => {
+      const [a, b] = toolCalls.slice(-2);
+      return a && b && !a.ok && !b.ok && a.name === b.name && a.errorCode && a.errorCode === b.errorCode
+        ? b.errorCode
+        : null;
+    };
+    const stopRepeated = (code) => {
+      trace.add({ kind: 'guard', name: 'repeat_guard', ok: false, errorCode: code, ms: 0, summary: `stopped: repeated ${safeCode(code)}` });
+      console.error(redact(`[planner] REPEATED_FAILURE ${safeCode(code)}`));
+      emitLog({ startMs, meta, success: false, toolCalls, errorCode: code });
+      return finish({ status: 'failed', fallback: 'manual_entry', code });
+    };
+
     for (let step = 0; step < maxSteps; step += 1) {
       let response;
       const modelT0 = Date.now();
@@ -464,6 +572,8 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
       const functionResponses = [];
 
       for (const call of calls) {
+        const repeatedBefore = repeatedFailureCode();
+        if (repeatedBefore) return stopRepeated(repeatedBefore);
         const { name, args } = call;
         const tool = tools.get(name);
         const toolT0 = Date.now();
@@ -551,6 +661,25 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
               functionResponse: {
                 name,
                 response: { result: { error: 'UNKNOWN_REF' } },
+              },
+            });
+            continue;
+          }
+
+          // A destination the user named must be in the plan; the model is told so and can retry.
+          const destination = namedDestination(ctx, effectiveUserText);
+          if (destination && !includesDestination(rawStops.map((s) => s.ref), destination, ctx.places)) {
+            rejectRow('DESTINATION_MISSING');
+            toolCalls.push({ name, ok: false, errorCode: 'DESTINATION_MISSING' });
+            functionResponses.push({
+              functionResponse: {
+                name,
+                response: {
+                  result: {
+                    error: 'DESTINATION_MISSING',
+                    message: `destination missing: ${destinationName(destination.name)}`,
+                  },
+                },
               },
             });
             continue;
@@ -661,10 +790,19 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
 
           const now = new Date(clientNowIso);
 
-          // Must constraints, verified in code at each stop's computed arrival time.
-          const enforced = enforceMustConstraints(resolvedStops, stopArrivalTimes(route, resolvedStops, now), ctx);
+          // Code picks which nearby result each stop uses, then checks must constraints, both at each
+          // stop's computed arrival time. Any change is re-routed once.
+          const firstArrivals = stopArrivalTimes(route, resolvedStops, now);
+          const selected = selectNearbyStops(resolvedStops, firstArrivals, ctx, effectiveUserText);
+          const enforced = enforceMustConstraints(selected.stops, firstArrivals, ctx);
           let swaps = [];
-          if (enforced.swaps.length > 0) {
+          if (selected.picks.length > 0 || enforced.swaps.length > 0) {
+            for (const pick of selected.picks) {
+              trace.add({
+                kind: 'deterministic', name: 'selection', ok: true, ms: 0,
+                summary: `code selected ${safeLabel(pick.to)}${detourText(pick.toDetourM)} over model choice ${safeLabel(pick.from)}${detourText(pick.fromDetourM)}`,
+              });
+            }
             for (const sw of enforced.swaps) {
               trace.add({
                 kind: 'deterministic', name: 'constraints', ok: true, ms: 0,
@@ -711,7 +849,8 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
             const altT0 = Date.now();
             const refByCoord = new Map();
             refByCoord.set(`${ctx.origin.lat},${ctx.origin.lon}`, 'origin');
-            for (const s of resolvedStops) {
+            const swapCandidates = lowerDetourCandidates(resolvedStops, stopArrivalTimes(route, resolvedStops, now), ctx);
+            for (const s of [...resolvedStops, ...swapCandidates.flat()]) {
               refByCoord.set(`${s.lat},${s.lon}`, s.ref);
             }
             try {
@@ -720,6 +859,9 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
                 origin: ctx.origin,
                 now,
                 deadline,
+                baseRoute: route,
+                clientNowIso,
+                swapCandidates,
                 routeFn: (waypoints) =>
                   computeRouteTool.run(
                     { refs: waypoints.map((w) => refByCoord.get(`${w.lat},${w.lon}`)) },
@@ -816,6 +958,9 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
           });
         }
       }
+
+      const repeated = repeatedFailureCode();
+      if (repeated) return stopRepeated(repeated);
 
       if (functionResponses.length > 0) {
         contents.push({ role: 'user', parts: functionResponses });

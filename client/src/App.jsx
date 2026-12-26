@@ -16,6 +16,7 @@ import {
 import { useNavigation } from './nav/useNavigation.js';
 import {
   alternativeOptionLabel,
+  planAlternativeLabel,
   arrivalLine,
   changeSummary,
   placeShortLabel,
@@ -1009,6 +1010,10 @@ export default function App() {
             stops: aiState.plan.alternatives[selectedAltIndex].stops,
             route: aiState.plan.alternatives[selectedAltIndex].route,
             feasibility: aiState.plan.alternatives[selectedAltIndex].feasibility,
+            // "Keep all stops, arrive at …" moves the deadline.
+            ...(aiState.plan.alternatives[selectedAltIndex].deadlineLocalTime
+              ? { deadlineLocalTime: aiState.plan.alternatives[selectedAltIndex].deadlineLocalTime }
+              : {}),
           }
         : aiState.plan
       : null;
@@ -1273,8 +1278,7 @@ export default function App() {
                               disabled={aiBusy || confirmingPlan}
                               onClick={() => handleSelectAlternative(idx)}
                             >
-                              Drop {alt.droppedStop?.label ?? 'stop'} ({alt.totalMin} min
-                              {alt.feasible ? ', feasible' : `, ${Math.abs(alt.slackMin ?? 0)} min late`})
+                              {planAlternativeLabel(alt, formatTime)}
                             </button>
                           </li>
                         ))}

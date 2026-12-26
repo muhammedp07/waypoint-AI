@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ProviderError } from '../errors.js';
 import { sanitizeUntrusted, stripUrls } from '../security/untrusted.js';
 import { dedupePlaces } from '../planning/dedupe.js';
 import { clamp, haversineM, isPoint, midpoint } from '../planning/geo.js';
@@ -71,17 +72,33 @@ function round2(value) {
   return Math.round(value * 100) / 100;
 }
 
-function normalizeRoute(route) {
-  const distanceKm =
-    route.distanceKm ?? (Number.isFinite(route.distanceM) ? round2(route.distanceM / 1000) : 0);
-  const durationMin =
-    route.durationMin ?? (Number.isFinite(route.durationS) ? round1(route.durationS / 60) : 0);
-  const legs = (route.legs ?? []).map((leg) => ({
-    distanceKm:
-      leg.distanceKm ?? (Number.isFinite(leg.distanceM) ? round2(leg.distanceM / 1000) : null),
-    durationMin:
-      leg.durationMin ?? (Number.isFinite(leg.durationS) ? round1(leg.durationS / 60) : null),
-  }));
+// Km / min from either unit; null when neither is a finite, non-negative number.
+const usable = (v) => Number.isFinite(v) && v >= 0;
+function kmOf(x) {
+  if (usable(x?.distanceKm)) return x.distanceKm;
+  return usable(x?.distanceM) ? round2(x.distanceM / 1000) : null;
+}
+function minOf(x) {
+  if (usable(x?.durationMin)) return x.durationMin;
+  return usable(x?.durationS) ? round1(x.durationS / 60) : null;
+}
+
+// Any adapter's route, checked before use: an object with finite distance and duration, and legs (when
+// sent) as an array of legs with finite numbers. Anything else is PROVIDER_MALFORMED, never a TypeError.
+export function normalizeRoute(route) {
+  const malformed = () =>
+    new ProviderError('Maps provider returned a malformed route.', { code: 'PROVIDER_MALFORMED' });
+  if (!route || typeof route !== 'object' || Array.isArray(route)) throw malformed();
+  const distanceKm = kmOf(route);
+  const durationMin = minOf(route);
+  if (distanceKm === null || durationMin === null) throw malformed();
+  if (route.legs !== undefined && !Array.isArray(route.legs)) throw malformed();
+  const legs = (route.legs ?? []).map((leg) => {
+    const legKm = kmOf(leg);
+    const legMin = minOf(leg);
+    if (legKm === null || legMin === null) throw malformed();
+    return { distanceKm: legKm, durationMin: legMin };
+  });
   return { distanceKm, durationMin, legs };
 }
 

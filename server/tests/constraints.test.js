@@ -32,7 +32,7 @@ function scriptedModel(steps) {
 }
 
 // Search cafes near the origin, then propose one cafe ref with the given constraints.
-async function planCafe(ref, constraints, maps = createFixtureMaps(), deadlineLocalTime) {
+async function planCafe(ref, constraints, maps = createFixtureMaps(), deadlineLocalTime, userText = 'find a coffee shop') {
   const model = scriptedModel([
     { name: 'search_nearby_places', args: { category: 'cafe', nearRef: 'origin' } },
     {
@@ -44,7 +44,18 @@ async function planCafe(ref, constraints, maps = createFixtureMaps(), deadlineLo
     },
   ]);
   const planner = createPlanner({ model, tools: buildToolRegistry({ maps }), prompt });
-  return planner.run({ userText: 'find a coffee shop', origin: ORIGIN, clientNowIso: NOW_ISO });
+  return planner.run({ userText, origin: ORIGIN, clientNowIso: NOW_ISO });
+}
+
+// Only these fixture cafes come back from the search.
+function mapsWithCafes(...labels) {
+  const fixture = createFixtureMaps();
+  return {
+    ...fixture,
+    async searchNearby(...args) {
+      return (await fixture.searchNearby(...args)).filter((p) => labels.includes(p.label));
+    },
+  };
 }
 
 // --- isOpenAt -----------------------------------------------------------------------------
@@ -117,24 +128,33 @@ test('stopArrivalTimes adds leg times and earlier stop dwell times', () => {
 
 // --- planner enforcement (fixture cafes: p1 Harbour no parking, p2 Kenmount verified, p3 Duckworth unknown/closed)
 
-test('must accessible parking: swaps to the cafe that verifiably has it', async () => {
+test('must accessible parking: code selects the cafe that verifiably has it over the model pick', async () => {
   const res = await planCafe('p1', { accessibleParking: 'must' });
   assert.equal(res.status, 'awaiting_confirmation');
   const stop = res.plan.stops[0];
   assert.equal(stop.label, 'Kenmount Cafe');
   assert.equal(stop.checks.accessibleParking, 'verified');
   assert.equal(stop.checks.openAtArrival, 'open');
+  // Picked by code before the constraint check, so nothing is left to swap.
+  assert.deepEqual(res.plan.constraints.swaps, []);
+  assert.equal(res.plan.conflict, false);
+  const row = res.trace.find((r) => r.name === 'selection');
+  assert.deepEqual(
+    { kind: row.kind, summary: row.summary },
+    { kind: 'deterministic', summary: 'code selected Kenmount Cafe over model choice Harbour Coffee' }
+  );
+  // The route is recomputed once after the change.
+  assert.equal(res.trace.filter((r) => r.name === 'compute_route').length, 2);
+});
+
+test('must accessible parking on a place the user named: kept by selection, swapped by the constraint check', async () => {
+  const res = await planCafe('p1', { accessibleParking: 'must' }, createFixtureMaps(), undefined, 'coffee at Harbour Coffee, I need accessible parking');
+  assert.equal(res.plan.stops[0].label, 'Kenmount Cafe');
+  assert.equal(res.trace.some((r) => r.name === 'selection'), false);
   assert.deepEqual(res.plan.constraints.swaps, [
     { stopIndex: 0, from: 'Harbour Coffee', to: 'Kenmount Cafe', reason: 'accessible parking' },
   ]);
-  assert.equal(res.plan.conflict, false);
-  const row = res.trace.find((r) => r.name === 'constraints');
-  assert.deepEqual(
-    { kind: row.kind, summary: row.summary },
-    { kind: 'deterministic', summary: 'constraint: swapped Harbour Coffee -> Kenmount Cafe (accessible parking)' }
-  );
-  // The route is recomputed once after the swap.
-  assert.equal(res.trace.filter((r) => r.name === 'compute_route').length, 2);
+  assert.ok(res.trace.some((r) => r.summary === 'constraint: swapped Harbour Coffee -> Kenmount Cafe (accessible parking)'));
 });
 
 test('must accessible parking with no satisfying option: keeps the stop and reports a conflict', async () => {
@@ -155,8 +175,15 @@ test('must accessible parking with no satisfying option: keeps the stop and repo
   assert.equal(row.ok, false);
 });
 
-test('prefer accessible parking that is not available: warning only, no swap', async () => {
+test('prefer accessible parking: code selects a cafe that has it when the search found one', async () => {
   const res = await planCafe('p1', { accessibleParking: 'prefer' });
+  assert.equal(res.plan.stops[0].label, 'Kenmount Cafe');
+  assert.equal(res.plan.stops[0].checks.accessibleParking, 'verified');
+  assert.deepEqual(res.plan.constraints.warnings, []);
+});
+
+test('prefer accessible parking that is not available: warning only, no swap', async () => {
+  const res = await planCafe('p1', { accessibleParking: 'prefer' }, mapsWithCafes('Harbour Coffee', 'Duckworth Night Owl Cafe'));
   assert.equal(res.plan.stops[0].label, 'Harbour Coffee');
   assert.equal(res.plan.stops[0].checks.accessibleParking, 'not_available');
   assert.deepEqual(res.plan.constraints, { swaps: [], conflicts: [], warnings: ['No accessible parking: Harbour Coffee'] });
@@ -165,16 +192,23 @@ test('prefer accessible parking that is not available: warning only, no swap', a
 });
 
 test('unknown parking is shown as not verified, never verified', async () => {
-  const res = await planCafe('p3', { accessibleParking: 'prefer' });
+  const res = await planCafe('p1', { accessibleParking: 'prefer' }, mapsWithCafes('Duckworth Night Owl Cafe'));
+  assert.equal(res.plan.stops[0].label, 'Duckworth Night Owl Cafe');
   assert.equal(res.plan.stops[0].checks.accessibleParking, 'not_verified');
 });
 
-test('must open at arrival for a closed cafe: swaps to an open one', async () => {
+test('must open at arrival for a closed cafe: code selects an open one', async () => {
   const res = await planCafe('p3', { openAtArrival: 'must' });
   const stop = res.plan.stops[0];
   assert.equal(stop.label, 'Harbour Coffee');
   assert.equal(stop.checks.openAtArrival, 'open');
   assert.ok(stop.checks.arrivalAt);
+  assert.ok(res.trace.some((r) => r.summary === 'code selected Harbour Coffee over model choice Duckworth Night Owl Cafe'));
+});
+
+test('must open at arrival for a closed cafe the user named: swapped to an open one', async () => {
+  const res = await planCafe('p3', { openAtArrival: 'must' }, createFixtureMaps(), undefined, 'Duckworth Night Owl Cafe, it must be open');
+  assert.equal(res.plan.stops[0].label, 'Harbour Coffee');
   assert.equal(res.plan.constraints.swaps[0].reason, 'open at arrival');
   assert.ok(res.trace.some((r) => r.summary === 'constraint: swapped Duckworth Night Owl Cafe -> Harbour Coffee (open at arrival)'));
 });

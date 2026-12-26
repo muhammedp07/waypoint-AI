@@ -146,14 +146,13 @@ test("must accessible parking: McDonald's (verified) vs coffee shop (unknown) ke
 
 test("must accessible parking: a coffee shop that has verified parking is picked, never McDonald's", async () => {
   const maps = stubMaps([MCDONALDS, BEAN, RAMPWAY]);
-  // Bean There ranks first (rating) and is proposed; code swaps to the verified coffee shop.
+  // Bean There ranks first in the search (rating) and is proposed; code selects the verified coffee shop.
   const { res } = await run({ maps, steps: [searchCafes, proposeCafe('p1', { accessibleParking: 'must' })] });
   const stop = res.plan.stops[0];
   assert.equal(stop.label, 'Rampway Roasters');
   assert.equal(stop.checks.accessibleParking, 'verified');
-  assert.deepEqual(res.plan.constraints.swaps, [
-    { stopIndex: 0, from: 'Bean There', to: 'Rampway Roasters', reason: 'accessible parking' },
-  ]);
+  assert.ok(res.trace.some((r) => r.summary === 'code selected Rampway Roasters over model choice Bean There'));
+  assert.deepEqual(res.plan.constraints.swaps, []);
   assert.equal(res.plan.conflict, false);
   assert.ok(!JSON.stringify(res.plan).includes("McDonald's"));
 });
@@ -238,6 +237,8 @@ const MIDWAY_CAFE = {
   primaryType: 'cafe', rating: 3.9, ...open, // about 1 km detour
 };
 
+const NAMED_DOWNTOWN = 'take me to Avalon Mall and grab a coffee at Downtown Espresso Bar on the way';
+
 function avalonPlan({ cafeRef = 'p2', constraints, nearby = [DOWNTOWN_CAFE, KENMOUNT_RD_CAFE, MIDWAY_CAFE], userText } = {}) {
   const maps = stubMaps(nearby);
   return run({
@@ -310,8 +311,9 @@ test('an explicit "near <place>" keeps the search where the user asked', async (
 });
 
 test('Change dropdown: top alternatives in detour order, with parking and hours at arrival', async () => {
-  // Propose the downtown cafe (p4, last by detour): the dropdown lists the others, closest detour first.
-  const { res } = await avalonPlan({ cafeRef: 'p4' });
+  // The user names the downtown cafe (p4, last by detour), so it is kept: the dropdown lists the others,
+  // closest detour first.
+  const { res } = await avalonPlan({ cafeRef: 'p4', userText: NAMED_DOWNTOWN });
   const stop = res.plan.stops[0];
   assert.equal(stop.label, 'Downtown Espresso Bar');
   assert.ok(stop.checks.detourKm >= 5.5);
@@ -334,7 +336,7 @@ test('Change dropdown keeps at most 5 alternatives', async () => {
 });
 
 test('maxDetourKm must: a 6 km detour is swapped for one within the limit and filtered from the dropdown', async () => {
-  const { res } = await avalonPlan({ cafeRef: 'p4', constraints: { maxDetourKm: 2, maxDetourLevel: 'must' } });
+  const { res } = await avalonPlan({ cafeRef: 'p4', userText: NAMED_DOWNTOWN, constraints: { maxDetourKm: 2, maxDetourLevel: 'must' } });
   const stop = res.plan.stops[0];
   assert.equal(stop.label, 'Kenmount Rd Coffee');
   assert.equal(stop.checks.detourLimit, 'within');
@@ -353,7 +355,7 @@ test('maxDetourKm must with nothing within the limit: kept, with a conflict', as
 });
 
 test("'on the way' is a 3 km preference: over it is a warning, never a swap", async () => {
-  const { res } = await avalonPlan({ cafeRef: 'p4', constraints: { maxDetourKm: 3, maxDetourLevel: 'prefer' } });
+  const { res } = await avalonPlan({ cafeRef: 'p4', userText: NAMED_DOWNTOWN, constraints: { maxDetourKm: 3, maxDetourLevel: 'prefer' } });
   assert.equal(res.plan.stops[0].label, 'Downtown Espresso Bar');
   assert.deepEqual(res.plan.constraints.swaps, []);
   assert.deepEqual(res.plan.constraints.warnings, ['Detour over 3 km: Downtown Espresso Bar']);

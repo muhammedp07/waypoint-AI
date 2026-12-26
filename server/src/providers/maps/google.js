@@ -137,6 +137,17 @@ export async function searchNearby({ lat, lon }, { includedTypes, radiusM = 5000
     .filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lon));
 }
 
+// proto3 JSON leaves out zero values, so a missing number is 0; a present one must be finite.
+function legNumber(value, parse) {
+  if (value === undefined) return 0;
+  const n = parse(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function malformedRoute() {
+  return new ProviderError('Maps provider returned a malformed route.', { code: 'PROVIDER_MALFORMED' });
+}
+
 export async function route(waypoints) {
   const origin = toWaypoint(waypoints[0]);
   const destination = toWaypoint(waypoints[waypoints.length - 1]);
@@ -157,22 +168,36 @@ export async function route(waypoints) {
   const encodedPolyline = r?.polyline?.encodedPolyline;
 
   if (!r || !Number.isFinite(r.distanceMeters) || durationS === null || staticDurationS === null || typeof encodedPolyline !== 'string' || !encodedPolyline.length) {
-    throw new ProviderError('Maps provider returned a malformed route.', {
-      code: 'PROVIDER_MALFORMED',
-    });
+    throw malformedRoute();
   }
 
-  const legs = (r.legs ?? []).map((leg) => ({
-    distanceM: Number.isFinite(leg.distanceMeters) ? Math.round(leg.distanceMeters) : null,
-    durationS: parseDurationS(leg.duration),
-  }));
+  // One leg per pair of waypoints, each with finite numbers: anything else is a broken response,
+  // reported as PROVIDER_MALFORMED rather than left to fail later as a TypeError.
+  if (!Array.isArray(r.legs) || r.legs.length !== waypoints.length - 1) throw malformedRoute();
+  const legs = r.legs.map((leg) => {
+    if (!leg || typeof leg !== 'object') return null;
+    const distanceM = legNumber(leg.distanceMeters, (v) => (typeof v === 'number' ? Math.round(v) : NaN));
+    const legDurationS = legNumber(leg.duration, (v) => parseDurationS(v) ?? NaN);
+    return distanceM === null || legDurationS === null ? null : { distanceM, durationS: legDurationS };
+  });
+  if (legs.some((leg) => leg === null)) throw malformedRoute();
+
+  let geometry;
+  try {
+    geometry = decode(encodedPolyline);
+  } catch {
+    throw malformedRoute();
+  }
+  if (!Array.isArray(geometry) || geometry.length < 2 || geometry.some((p) => !Number.isFinite(p?.[0]) || !Number.isFinite(p?.[1]))) {
+    throw malformedRoute();
+  }
 
   return {
     distanceM: Math.round(r.distanceMeters),
     durationS,
     staticDurationS,
     legs,
-    geometry: decode(encodedPolyline),
+    geometry,
     provider: 'google',
     trafficAware: true,
   };

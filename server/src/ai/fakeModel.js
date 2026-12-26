@@ -161,27 +161,42 @@ function nextCall({ nowIso, request, currentPlan, firstRequest, calls, results: 
     });
   }
 
-  // Headline brief: 'find a quiet coffee shop with accessible parking and make sure I arrive before 4:30'.
+  // Headline brief: 'take me to Avalon Mall, stop for gas and a quiet coffee shop with accessible parking,
+  // and make sure I arrive before 4:30' (gas and the mall optional: 'find a quiet coffee shop ...').
   if (text.includes('coffee shop') || text.includes('accessible parking')) {
-    if (step === 0) return call('search_nearby_places', { category: 'cafe', nearRef: 'origin' });
-    const cafes = Array.isArray(results[0].result) ? results[0].result : [];
+    const toMall = text.includes('avalon mall');
+    const wantsGas = /\bgas\b/.test(text);
+    const searches = [
+      ...(toMall ? [call('geocode_place', { query: 'Avalon Mall' })] : []),
+      ...(wantsGas ? [call('search_nearby_places', { category: 'gas_station', nearRef: toMall ? 'p1' : 'origin' })] : []),
+      call('search_nearby_places', { category: 'cafe', nearRef: toMall ? 'p1' : 'origin' }),
+    ];
+    if (step < searches.length) return searches[step];
+    const destRef = toMall ? refsOf(results[0].result)[0] : null;
+    const gasRef = wantsGas ? refsOf(results[toMall ? 1 : 0].result)[0] : null;
+    const cafeResult = results[searches.length - 1].result;
+    const cafes = Array.isArray(cafeResult) ? cafeResult : [];
     const wantsParking = text.includes('accessible parking');
     // Like a careful model: prefer a candidate whose result already shows the fact. Code re-verifies.
     const pick = (wantsParking && cafes.find((c) => c.wheelchairParking === true)) || cafes[0];
     const qualities = UNVERIFIABLE.filter((q) => new RegExp(`\\b${q}\\b`).test(text));
     const deadlineLocalTime = parseDeadline(text);
     return call('propose_plan', {
-      stops: [{
-        ref: pick?.ref,
-        category: 'cafe',
-        required: true,
-        constraints: {
-          ...(wantsParking ? { accessibleParking: levelFor(text, 'accessible parking') } : {}),
-          openAtArrival: levelFor(text, 'open'),
-          ...(qualities.length ? { qualities } : {}),
-          ...(parseMaxDetour(text) ?? {}),
+      stops: [
+        ...(gasRef ? [{ ref: gasRef, category: 'gas_station', required: true }] : []),
+        {
+          ref: pick?.ref,
+          category: 'cafe',
+          required: true,
+          constraints: {
+            ...(wantsParking ? { accessibleParking: levelFor(text, 'accessible parking') } : {}),
+            openAtArrival: levelFor(text, 'open'),
+            ...(qualities.length ? { qualities } : {}),
+            ...(parseMaxDetour(text) ?? {}),
+          },
         },
-      }],
+        ...(destRef ? [{ ref: destRef, required: true }] : []),
+      ],
       ...(deadlineLocalTime ? { deadlineLocalTime } : {}),
     });
   }
