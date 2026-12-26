@@ -1,7 +1,7 @@
 // Agent trace: an ordered, redacted record of what the planner did, shown to the user.
 // Rows carry names, codes, counts, distances and timings only. Never user text, tool args,
-// coordinates or raw untrusted text. The one exception is a constraint row, which names the
-// provider places swapped (labels only, URLs removed, length capped).
+// coordinates or raw untrusted text. The exceptions are constraint and selection rows, which name the
+// provider places swapped or picked by code (labels only, URLs removed, length capped).
 
 const SAFE_NAME_RE = /^[a-z][a-z0-9_]{0,39}$/;
 const SAFE_CODE_RE = /^[A-Z][A-Z0-9_]{0,39}$/;

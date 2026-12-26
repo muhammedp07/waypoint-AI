@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { alternativeOptionLabel, arrivalLine, changeSummary, placeShortLabel, placeTypeLabel, planToWaypoints, tripRouteNames } from './plan.js';
+import { alternativeOptionLabel, arrivalLine, changeSummary, placeShortLabel, placeTypeLabel, planAlternativeLabel, planToWaypoints, tripRouteNames } from './plan.js';
 
 test('planToWaypoints converts a 2-stop plan into 3 ordered waypoints preserving labels', () => {
   const origin = { lat: 47.5615, lon: -52.7126, label: 'Downtown' };
@@ -66,6 +66,29 @@ test('arrivalLine: one line with deadline slack, lateness, or total time', () =>
   assert.equal(arrivalLine({ arrivalAt: '2026-12-19T20:05:00.000Z', slackMin: -5 }, fmt), 'Arrives 20:05 · 5 min after 20:00 deadline');
   assert.equal(arrivalLine({ arrivalAt: '2026-12-19T19:41:00.000Z', slackMin: null, totalMin: 11 }, fmt), 'Arrives 19:41 · 11 min total');
   assert.equal(arrivalLine(null, fmt), '');
+});
+
+test('planAlternativeLabel: drop, drop a requested stop, swap, and keep all stops with a later arrival', () => {
+  const hhmm = (iso) => new Date(iso).toISOString().slice(11, 16);
+  assert.equal(
+    planAlternativeLabel({ kind: 'drop', label: 'Drop Kenmount Cafe', totalMin: 27.3, feasible: false, slackMin: -7.3 }, hhmm),
+    'Drop Kenmount Cafe (27.3 min, 7.3 min late)'
+  );
+  assert.equal(
+    planAlternativeLabel({ kind: 'drop', removesRequested: true, label: 'Drop Kenmount Gas: removes a stop you asked for', totalMin: 18, feasible: true, slackMin: 2 }, hhmm),
+    'Drop Kenmount Gas: removes a stop you asked for (18 min, feasible)'
+  );
+  assert.equal(
+    planAlternativeLabel({ kind: 'swap', label: 'Swap Water Street Pharmacy for Elizabeth Ave Pharmacy', totalMin: 19, feasible: true, slackMin: 1 }, hhmm),
+    'Swap Water Street Pharmacy for Elizabeth Ave Pharmacy (19 min, feasible)'
+  );
+  // Later arrival: the new deadline = arrival + slack, formatted by the caller.
+  assert.equal(
+    planAlternativeLabel({ kind: 'later', totalMin: 42.4, feasible: true, feasibility: { arrivalAt: '2026-12-19T20:12:24.000Z', slackMin: 0.6 } }, hhmm),
+    'Keep all stops, arrive at 20:13 (42.4 min)'
+  );
+  // Older plans without kind or label still read "Drop <stop>".
+  assert.equal(planAlternativeLabel({ droppedStop: { label: 'Esso' }, totalMin: 25, feasible: false, slackMin: -5 }, hhmm), 'Drop Esso (25 min, 5 min late)');
 });
 
 test('changeSummary: added stop, ETA before and after, deadline slack or lateness', () => {

@@ -56,7 +56,9 @@ function assertRedacted(res, userText) {
   assert.ok(!json.includes(userText), 'no user text');
   assert.ok(!COORD_RE.test(json), `no coordinates in ${json}`);
   assert.ok(!json.includes('IGNORE PREVIOUS') && !json.includes('evil.example'), 'no raw injection text');
-  assert.ok(!json.includes('Avalon Mall') && !json.includes('Kenmount'), 'no place labels');
+  // Place labels only in rows that report a place chosen or swapped by code.
+  const unlabelled = JSON.stringify(res.trace.filter((r) => r.name !== 'selection' && r.name !== 'constraints'));
+  assert.ok(!unlabelled.includes('Avalon Mall') && !unlabelled.includes('Kenmount'), 'no place labels');
 }
 
 test('trace: one model row per call, tool rows, then route and feasibility, in order', async () => {
@@ -73,7 +75,8 @@ test('trace: one model row per call, tool rows, then route and feasibility, in o
       'model:fake', 'tool:search_nearby_places',
       'model:fake', 'tool:search_nearby_places',
       'model:fake', 'tool:propose_plan',
-      'tool:compute_route', 'deterministic:feasibility', 'deterministic:alternatives',
+      'tool:compute_route', 'deterministic:selection', 'tool:compute_route',
+      'deterministic:feasibility', 'deterministic:alternatives',
     ]
   );
   assert.equal(res.trace[0].summary, 'requested: geocode_place');
@@ -81,7 +84,9 @@ test('trace: one model row per call, tool rows, then route and feasibility, in o
   // Fixture cafe #1 carries an injection payload: the trace says it was sanitized, never what it said.
   assert.equal(res.trace[7].summary, '3 places, sanitized untrusted text');
   assert.match(res.trace[10].summary, /^route \d+(\.\d)? km \/ \d+ min$/);
-  assert.match(res.trace[11].summary, /^infeasible: \d+ min vs 20 min deadline$/);
+  // The fake model takes the first pharmacy listed; code picks the one with the smaller detour after the gas stop.
+  assert.match(res.trace[11].summary, /^code selected Elizabeth Ave Pharmacy \(\+\d\.\d km\) over model choice Water Street Pharmacy \(\+\d\.\d km\)$/);
+  assert.match(res.trace[13].summary, /^infeasible: \d+ min vs 20 min deadline$/);
 });
 
 test('trace: grounding guard row when the model names a place the user did not', async () => {

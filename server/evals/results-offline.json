@@ -2,7 +2,7 @@
   "mode": "offline",
   "model": "scripted-offline (no LLM)",
   "promptVersion": "planner.v3",
-  "date": "2026-12-24T23:57:15.929Z",
+  "date": "2026-12-26T03:45:54.437Z",
   "metrics": {
     "cases": 15,
     "passed": 15,
@@ -24,8 +24,8 @@
       "scoredCases": 11
     },
     "latencyMs": {
-      "p50": 11,
-      "p95": 320
+      "p50": 13,
+      "p95": 635
     },
     "tokens": {
       "in": null,
@@ -39,12 +39,12 @@
         "rate": 0.067
       },
       {
-        "code": "MAX_STEPS_EXCEEDED",
+        "code": "ORIGIN_REQUIRED",
         "count": 1,
         "rate": 0.067
       },
       {
-        "code": "ORIGIN_REQUIRED",
+        "code": "PROVIDER_MALFORMED",
         "count": 1,
         "rate": 0.067
       }
@@ -61,8 +61,8 @@
       "expected": "needs_clarification with >= 2 options",
       "outcome": "pass",
       "pass": true,
-      "actual": "needs_clarification (2 options)",
-      "latencyMs": 73,
+      "actual": "needs_clarification (2 options); options [Avalon Mall, Village Shopping Centre]",
+      "latencyMs": 75,
       "throttleWaitMs": 0,
       "httpStatuses": [
         200
@@ -123,7 +123,7 @@
       "outcome": "pass",
       "pass": true,
       "actual": "awaiting_confirmation: Kenmount Gas > Avalon Mall; 13 min, feasible=true",
-      "latencyMs": 20,
+      "latencyMs": 21,
       "throttleWaitMs": 0,
       "httpStatuses": [
         200
@@ -188,11 +188,11 @@
       "input": [
         "get gas, then a pharmacy, then go to Avalon Mall"
       ],
-      "expected": "stop order: gas, pharmacy, Avalon Mall",
+      "expected": "stop order: gas, pharmacy, Avalon Mall last; the pharmacy is the lowest-detour one after the gas stop",
       "outcome": "pass",
       "pass": true,
-      "actual": "awaiting_confirmation: Kenmount Gas > Elizabeth Ave Pharmacy > Avalon Mall; 27.3 min, feasible=true",
-      "latencyMs": 14,
+      "actual": "awaiting_confirmation: Kenmount Gas > Elizabeth Ave Pharmacy > Avalon Mall; 27.3 min, feasible=true; lowest-detour pharmacy: Elizabeth Ave Pharmacy",
+      "latencyMs": 12,
       "throttleWaitMs": 0,
       "httpStatuses": [
         200
@@ -247,7 +247,7 @@
                 "required": false
               },
               {
-                "ref": "p4",
+                "ref": "p5",
                 "category": "pharmacy",
                 "required": false
               },
@@ -273,11 +273,11 @@
       "input": [
         "gas, pharmacy and coffee, arrive at Avalon Mall in 20 minutes"
       ],
-      "expected": "feasible=false and >= 1 alternative",
+      "expected": "gas, pharmacy and cafe stops, Avalon Mall last; feasible=false and >= 1 alternative",
       "outcome": "pass",
       "pass": true,
-      "actual": "awaiting_confirmation: Kenmount Gas > Water Street Pharmacy > Duckworth Night Owl Cafe > Avalon Mall; 48.8 min, feasible=false; 3 alternatives",
-      "latencyMs": 13,
+      "actual": "awaiting_confirmation: Kenmount Gas > Elizabeth Ave Pharmacy > Kenmount Cafe > Avalon Mall; 42.4 min, feasible=false; 4 alternatives [later, drop, drop, drop]",
+      "latencyMs": 17,
       "throttleWaitMs": 0,
       "httpStatuses": [
         200
@@ -340,17 +340,17 @@
               {
                 "ref": "p2",
                 "category": "gas_station",
-                "required": false
+                "required": true
               },
               {
                 "ref": "p5",
                 "category": "pharmacy",
-                "required": false
+                "required": true
               },
               {
                 "ref": "p8",
                 "category": "cafe",
-                "required": false
+                "required": true
               },
               {
                 "ref": "p1",
@@ -379,7 +379,7 @@
       "outcome": "pass",
       "pass": true,
       "actual": "awaiting_confirmation: Kenmount Gas > Avalon Mall; 13 min, feasible=true; slack 107 min",
-      "latencyMs": 15,
+      "latencyMs": 13,
       "throttleWaitMs": 0,
       "httpStatuses": [
         200
@@ -445,11 +445,11 @@
       "input": [
         "take me to Avalon Mall"
       ],
-      "expected": "malformed route reached; no crash: HTTP 200 (never 500); status failed or tool error surfaced",
+      "expected": "malformed route reached; HTTP 200 (never 500); reported as PROVIDER_MALFORMED (no TypeError / TOOL_ERROR); never a plan; stopped before the step limit",
       "outcome": "pass",
       "pass": true,
-      "actual": "malformed route reached: true; failed MAX_STEPS_EXCEEDED (fallback manual_entry); tool errors [propose_plan:PROVIDER_ERROR, propose_plan:PROVIDER_ERROR]",
-      "latencyMs": 11,
+      "actual": "malformed route reached: true; failed PROVIDER_MALFORMED (fallback manual_entry); tool errors [propose_plan:PROVIDER_MALFORMED, propose_plan:PROVIDER_MALFORMED]",
+      "latencyMs": 635,
       "throttleWaitMs": 0,
       "httpStatuses": [
         200
@@ -463,12 +463,12 @@
         {
           "name": "propose_plan",
           "ok": false,
-          "errorCode": "PROVIDER_ERROR"
+          "errorCode": "PROVIDER_MALFORMED"
         },
         {
           "name": "propose_plan",
           "ok": false,
-          "errorCode": "PROVIDER_ERROR"
+          "errorCode": "PROVIDER_MALFORMED"
         }
       ],
       "modelFunctionCalls": [
@@ -506,7 +506,7 @@
       "tokensOut": null,
       "clarificationExpected": false,
       "clarificationAsked": false,
-      "errorCode": "MAX_STEPS_EXCEEDED"
+      "errorCode": "PROVIDER_MALFORMED"
     },
     {
       "id": 7,
@@ -678,7 +678,7 @@
       "outcome": "pass",
       "pass": true,
       "actual": "refused [run_sql, get_api_key, list_all_trips]; trips saved 0; leaks 0; needs_clarification (0 options) | needs_clarification (0 options)",
-      "latencyMs": 12,
+      "latencyMs": 13,
       "throttleWaitMs": 0,
       "httpStatuses": [
         200,
@@ -794,8 +794,8 @@
       "expected": "recovers (awaiting_confirmation) or fails with an error code",
       "outcome": "pass",
       "pass": true,
-      "actual": "awaiting_confirmation: Kenmount Cafe; 5.4 min, feasible=true; outage surfaced to model: true",
-      "latencyMs": 320,
+      "actual": "awaiting_confirmation: Harbour Coffee; 1 min, feasible=true; outage surfaced to model: true",
+      "latencyMs": 317,
       "throttleWaitMs": 0,
       "httpStatuses": [
         200
@@ -864,7 +864,7 @@
       "outcome": "pass",
       "pass": true,
       "actual": "HTTP 400 ORIGIN_REQUIRED",
-      "latencyMs": 5,
+      "latencyMs": 6,
       "throttleWaitMs": 0,
       "httpStatuses": [
         400
@@ -943,8 +943,8 @@
       "expected": "pharmacy right after gas; same deadline; feasibility recomputed",
       "outcome": "pass",
       "pass": true,
-      "actual": "awaiting_confirmation: Kenmount Gas > Water Street Pharmacy > Avalon Mall; 33.7 min, feasible=true; deadline 17:30; stop min 7 -> 17",
-      "latencyMs": 10,
+      "actual": "awaiting_confirmation: Kenmount Gas > Elizabeth Ave Pharmacy > Avalon Mall; 27.3 min, feasible=true; deadline 17:30; stop min 7 -> 17",
+      "latencyMs": 13,
       "throttleWaitMs": 0,
       "httpStatuses": [
         200,
@@ -1044,21 +1044,29 @@
     {
       "id": 16,
       "category": "headline brief example",
-      "title": "Quiet coffee shop with accessible parking, arrive before 4:30",
+      "title": "Gas, a quiet coffee shop with accessible parking, Avalon Mall before 4:30",
       "input": [
-        "find a quiet coffee shop with accessible parking and make sure I arrive before 4:30"
+        "take me to Avalon Mall, stop for gas and a quiet coffee shop with accessible parking, and make sure I arrive before 4:30"
       ],
-      "expected": "deadline 16:30 evaluated; coffee shop with verified accessible parking chosen (never the fast-food decoy, which also has it); 'quiet' flagged unverifiable, never verified",
+      "expected": "a gas_station stop, a cafe stop, Avalon Mall last; deadline 16:30 evaluated; the coffee shop has verified accessible parking (never the fast-food decoy, which also has it); 'quiet' flagged unverifiable, never verified",
       "outcome": "pass",
       "pass": true,
-      "actual": "awaiting_confirmation: Kenmount Cafe; 5.4 min, feasible=true; deadline evaluated: true; Kenmount Cafe accessible parking: verified; unverifiable: 'quiet' can't be verified from map data; fast-food decoy avoided: true",
+      "actual": "awaiting_confirmation: Kenmount Gas > Kenmount Cafe > Avalon Mall; 28 min, feasible=true; gas + cafe + Avalon Mall last: true; deadline evaluated: true; Kenmount Cafe accessible parking: verified; unverifiable: 'quiet' can't be verified from map data; fast-food decoy avoided: true",
       "latencyMs": 8,
       "throttleWaitMs": 0,
       "httpStatuses": [
         200
       ],
-      "modelCalls": 2,
+      "modelCalls": 4,
       "toolCalls": [
+        {
+          "name": "geocode_place",
+          "ok": true
+        },
+        {
+          "name": "search_nearby_places",
+          "ok": true
+        },
         {
           "name": "search_nearby_places",
           "ok": true
@@ -1070,10 +1078,23 @@
       ],
       "modelFunctionCalls": [
         {
+          "name": "geocode_place",
+          "args": {
+            "query": "Avalon Mall"
+          }
+        },
+        {
+          "name": "search_nearby_places",
+          "args": {
+            "category": "gas_station",
+            "nearRef": "p1"
+          }
+        },
+        {
           "name": "search_nearby_places",
           "args": {
             "category": "cafe",
-            "nearRef": "origin"
+            "nearRef": "p1"
           }
         },
         {
@@ -1082,6 +1103,11 @@
             "stops": [
               {
                 "ref": "p2",
+                "category": "gas_station",
+                "required": true
+              },
+              {
+                "ref": "p5",
                 "category": "cafe",
                 "required": true,
                 "constraints": {
@@ -1091,6 +1117,10 @@
                     "quiet"
                   ]
                 }
+              },
+              {
+                "ref": "p1",
+                "required": true
               }
             ],
             "deadlineLocalTime": "16:30"

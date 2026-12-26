@@ -72,6 +72,23 @@ export function arrivalLine(feasibility, formatTime) {
 }
 
 /**
+ * Button text for an alternative of an infeasible plan (all computed by the server):
+ * "Drop Kenmount Cafe (27 min, 7 min late)", "Drop Kenmount Gas: removes a stop you asked for (…)",
+ * "Swap Water Street Pharmacy for Elizabeth Ave Pharmacy (…)", "Keep all stops, arrive at 4:43 PM (42 min)".
+ * The later-arrival time is formatted here, in the user's locale, from the server's feasibility.
+ */
+export function planAlternativeLabel(alt, formatTime) {
+  const f = alt?.feasibility ?? {};
+  if (alt?.kind === 'later' && f.arrivalAt && Number.isFinite(f.slackMin)) {
+    const at = new Date(new Date(f.arrivalAt).getTime() + f.slackMin * 60_000).toISOString();
+    return `Keep all stops, arrive at ${formatTime(at)} (${alt.totalMin} min)`;
+  }
+  const text = alt?.label ?? `Drop ${alt?.droppedStop?.label ?? 'stop'}`;
+  const timing = alt?.feasible ? 'feasible' : `${Math.abs(alt?.slackMin ?? 0)} min late`;
+  return `${text} (${alt?.totalMin} min, ${timing})`;
+}
+
+/**
  * The "Confirm change" line for a mid-trip change, from the server's diff:
  * "Added: Elizabeth Ave Pharmacy after Kenmount Gas · ETA 4:11 PM → 4:19 PM · still 11 min before 4:30 PM".
  * late: the new plan misses the deadline (shown in red).
