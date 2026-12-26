@@ -36,8 +36,10 @@ This page covers what Waypoint AI stores, how long it keeps it, and how the plan
 
 - All keys come from environment variables (root `.env`, loaded by `server/src/config.js`). `.gitignore` excludes `.env` and `.env.*` except `.env.example`, which covers `client/.env.local`. Only `.env.example` files with placeholders are committed.
 - Google keys are split and restricted:
-  - The **server key** is used only by the server (`x-goog-api-key` header for Places/Routes; Gemini has its own key in the same header) and is never sent to the browser. Its API restriction to Places API (New), Routes API and Geocoding API is a Google Cloud console setting. TODO(Aamir): verify in the console.
-  - The **browser key** (`VITE_GOOGLE_MAPS_BROWSER_KEY`) is visible in the client bundle by design. It is referrer-restricted to `http://localhost:5173/*` and limited to the Maps JavaScript API. Requests from other origins are rejected (the app then shows "Map unavailable", see below). The restriction is a console setting: TODO(Aamir): verify.
+  - The **server key** is used only by the server (`x-goog-api-key` header for Places/Routes; Gemini has its own key in the same header) and is never sent to the browser.
+  - The **browser key** (`VITE_GOOGLE_MAPS_BROWSER_KEY`) is visible in the client bundle by design, so its restriction is what protects it. Requests from other origins are rejected (the app then shows "Map unavailable", see below).
+  - Restrictions (Google Cloud console): Server key: API-restricted to Places API (New), Routes API and Geocoding API. Browser key: Maps JavaScript API only, HTTP referrer http://localhost:5173/*.
+- **Spend controls.** Google Cloud spend during development: $0.00 (Billing > Reports, checked Dec-17 to Dec 26). Controls: daily quota of 100 requests each on Places API (New), Routes API and Geocoding API; 300 map loads/day on Maps JavaScript API; $1 budget alert. Gemini API used on the free tier.
 - Logs pass through `redact()` (`server/src/security/redact.js`), which masks Google API keys (`AIza…`), `Bearer` tokens and decimal coordinates. The secret scan `git log -p | grep -E "AIza[0-9A-Za-z_-]{20,}"` prints exactly one line: the made-up key `AIzaSyA1234567890abcdefghijklmnop` used as input in the redaction test (`server/tests/security.test.js`). There is no other match.
 - `server/src/db/roles.sql` and `docker-compose.yml` contain **local development** database passwords (`nav_dev_pw`, `nav_app_dev_pw`). They are not secrets for any deployed system and must be changed for anything beyond localhost.
 

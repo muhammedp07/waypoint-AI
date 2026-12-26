@@ -138,6 +138,7 @@ sequenceDiagram
 ## Model and provider
 
 - **Provider:** Google Gemini through the REST endpoint `POST https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent` (`server/src/ai/gemini.js`). The API key goes in the `x-goog-api-key` header, never in the URL. No SDK.
+- **Keys:** Server key: API-restricted to Places API (New), Routes API and Geocoding API. Browser key: Maps JavaScript API only, HTTP referrer http://localhost:5173/*. The server key never reaches the browser; the Gemini key is separate.
 - **Model id:** set by `GEMINI_MODEL`. Every recorded live run used `gemini-3.5-flash-lite` (the `model` field in each results file), which is also the value in `.env.example`.
 - **Forced tool mode:** `toolConfig.functionCallingConfig.mode = "ANY"` with `allowedFunctionNames` set to the registry's tool names, so every model turn must be a function call. A free-text answer is never shown to the user.
 - **Test doubles:** `AI_PROVIDER=fake` uses `server/src/ai/fakeModel.js`, a rule-based model for the e2e suite. The offline eval uses a scripted model per case. Neither calls an LLM.
@@ -251,7 +252,8 @@ From the recorded live runs (per case, end to end through the API, throttle wait
 
 - The 10 s timeout applies to each model call. A case is several model calls plus tool calls, and #9 and #14 make two planner requests. That is how a case can take 21.9 s (final run, #14) without any call timing out.
 - p95 over 14-15 cases is the slowest case, so it moves a lot between runs.
-- **Cost is not computed.** All runs used the Gemini free tier, and the runner records "cost not computed: free tier". Spend caps on the Google Cloud project: TODO(Aamir): verify (API quotas / budget set so spend stays at $0).
+- **Cost per plan is not computed.** All live eval runs used the Gemini free tier, and the runner records "cost not computed: free tier".
+- Google Cloud spend during development: $0.00 (Billing > Reports, checked Dec-17 to Dec 26). Controls: daily quota of 100 requests each on Places API (New), Routes API and Geocoding API; 300 map loads/day on Maps JavaScript API; $1 budget alert. Gemini API used on the free tier.
 
 ## Known weaknesses
 
@@ -260,7 +262,7 @@ From the recorded live runs (per case, end to end through the API, throttle wait
 - **Anonymous auth.** A bearer token per browser, with no accounts and no recovery. Losing the token loses the history.
 - **Bypassable injection detector.** The regex detector can be beaten by paraphrase, other languages or encodings. The allow-list and refs are what prevent harm.
 - **ETA is not predictive.** It scales the provider's duration by remaining distance (refreshed every 120 s in GPS mode). There is no learned or historical prediction.
-- **Free-tier limits.** 503 overloads and 429 rate limits happen (live run 1). Retries help with 503 only.
+- **Free-tier limits.** 503 overloads and 429 rate limits happen (live run 1). Retries help with 503 only. The Google Maps daily quotas (100 requests per API, 300 map loads) also cap how much the app can be used in a day.
 - **Model-ID retirement.** The model id is pinned in `GEMINI_MODEL`. If Google retires that id, every call returns an HTTP error that the adapter maps to `AI_ERROR`, and planning falls back to manual entry until the env value is changed.
 - **"Quiet" and similar qualities cannot be verified** from map data. They are flagged, never claimed.
 - **Simulated detour is not road-snapped.** "Force detour" pushes the simulated car 150 m sideways in a straight line. Detour ranking also uses straight-line distance, not road distance.

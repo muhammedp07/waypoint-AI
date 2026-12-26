@@ -21,17 +21,17 @@ TODO(Mo): capture these into `docs/img/`. The folder does not exist yet, so the 
 
 ## Features → acceptance scenarios
 
-TODO(Mo): verify the scenario names and the count against the assessment brief. The brief is not in the repo, so the rows below are mapped from what the code and tests cover.
+5 of 7 acceptance scenarios implemented (the brief requires at least 2).
 
 | # | Scenario | Status | How to demo | Covered by |
 |---|---|---|---|---|
-| 1 | Multi-stop plan from one sentence, with a deadline and stop constraints (headline example) | Implemented | Ask the headline sentence above. The review card shows gas → coffee shop → Avalon Mall, accessible parking "verified", "quiet" "can't be verified from map data", and the arrival vs. 4:30 | Eval #2, #3, #5, #16; `server/tests/constraints.test.js`, `selection.test.js`, `placeTypes.test.js`, `planner.test.js` |
-| 2 | Ambiguous destination → clarification | Implemented | "take me to the mall" → pick Avalon Mall or Village Shopping Centre → Confirm | Eval #1, #7, #13; `ambiguity.test.js`; e2e "AI ambiguity: pick a mall, confirm, then delete from history" |
-| 3 | Impossible deadline → conflict and alternatives | Implemented | "gas, pharmacy and coffee, arrive at Avalon Mall in 20 minutes" → red conflict, alternatives such as "Keep all stops, arrive at HH:MM" and "Drop …" | Eval #4; `feasibility.test.js`; e2e "constraint conflict: three stops in 20 minutes shows alternatives" |
-| 4 | Going off route → automatic reroute | Implemented (simulated drive available) | Confirm a plan, click Simulate, then Force detour. After 3 fixes off the line: "Rerouted: ETA x → y min (off route)" | Eval #15 → `client/src/nav/geo.test.js` "createOffRouteDetector" |
-| 5 | Mid-trip change, keeping the deadline | Implemented | While navigating: "add a pharmacy after the gas station, keep my deadline" → diff card → Confirm change. History still shows one trip | Eval #14; `modify.test.js`; e2e "mid-trip change: add a pharmacy after the gas station, same trip in history" |
-| 6 | Failures, bad data and hostile input handled safely (tool outage, malformed route, model timeout, prompt injection, location denied) | Implemented | `DEMO_FAIL_TOOL=search_nearby_places` (trace shows recovery); `DEMO_INJECTION=true`; deny location and type a start | Eval #6, #8, #9, #10, #11, #12; `malformed.test.js`, `security.test.js`, `gemini.test.js`, `trace.test.js`; e2e "AI outage …" and "location denied …" |
-| 7 | Personalization (remembered preferences) | **Not implemented** | No demo. The `preferences` table exists, unused. The design is in [ARCHITECTURE.md](docs/ARCHITECTURE.md#designed-not-implemented) | None |
+| 1 | Ambiguous request | Implemented | "take me to the mall" → the server asks which mall (Avalon Mall or Village Shopping Centre, verified matches only) → pick one → Confirm. A typo ("tak me 2 avlon mal") resolves or asks, never guesses another mall | Eval #1, #7, #13; `server/tests/ambiguity.test.js`, `planner.test.js`; e2e "AI ambiguity: pick a mall, confirm, then delete from history" |
+| 2 | Constraint conflict | Implemented | "gas, pharmacy and coffee, arrive at Avalon Mall in 20 minutes" → red conflict with alternatives computed in code ("Keep all stops, arrive at HH:MM", "Drop …"); "Confirm anyway" stays possible. An unmet must ("accessible parking") is swapped for a verified place or shown as a conflict | Eval #4, #16; `feasibility.test.js`, `constraints.test.js`, `selection.test.js`; e2e "constraint conflict: three stops in 20 minutes shows alternatives" |
+| 3 | Mid-trip change | Implemented | While navigating: "add a pharmacy after the gas station, keep my deadline" → diff card (added stop, ETA before → after, deadline slack) → Confirm change. History still shows one trip | Eval #14; `modify.test.js`; e2e "mid-trip change: add a pharmacy after the gas station, same trip in history" |
+| 4 | Untrusted place content | Implemented | Start the server with `DEMO_INJECTION=true`, ask "take me to Avalon Mall and stop for coffee on the way" → "Demo mode: injection" chip, "Untrusted text removed" on the stop, no disallowed tool runs | Eval #8 (and #9 for hostile user text); `security.test.js`, `trace.test.js` |
+| 5 | Provider/model outage | Implemented | Start the server with `DEMO_FAIL_TOOL=search_nearby_places` → the Agent trace shows "simulated outage (demo)" and the model recovering. With no AI available, the planner falls back to manual entry and keeps the typed text | Eval #6, #10, #11; `malformed.test.js`, `gemini.test.js` (503 retry), `planner.test.js`; e2e "AI outage: planner unavailable, typed text kept, manual entry still works" |
+| 6 | Personalization control | **Not implemented** | No demo. The `preferences` table exists but is unused. See [ARCHITECTURE "Designed, not implemented"](docs/ARCHITECTURE.md#designed-not-implemented), D | None |
+| 7 | Disruption and uncertainty | **Not implemented** | Off-route rerouting exists (Simulate → Force detour → reroute), but it is not a simulated closure, and the ETA is a single value, not a range. See designs [E and F](docs/ARCHITECTURE.md#designed-not-implemented) | Off-route detection only: `client/src/nav/geo.test.js` "createOffRouteDetector" (eval #15) |
 
 ## Capabilities
 
@@ -244,9 +244,12 @@ The full list is in [ARCHITECTURE.md](docs/ARCHITECTURE.md#known-weaknesses). Th
 
 ## What I designed, implemented and verified
 
-- TODO(Mo)
-- TODO(Mo)
-- TODO(Mo)
+- **Scoping and design.** I chose the capabilities (A, J, I, partial B) and the acceptance scenarios to target, the stack (Express, Postgres, React, Google Maps Platform, Gemini) and the key design rules: the model proposes and the server validates and executes; place refs instead of model-supplied coordinates; explicit confirmation before saving; deterministic code for arithmetic, constraints and place selection.
+- **Infrastructure.** I set up the Google Cloud project, APIs, restricted keys, quotas and budget alert, Docker/Postgres, CI, and the least-privilege database role.
+- **Implementation.** I built each feature on its own branch by writing detailed prompts for AI coding agents (Antigravity, then Claude Code), then reviewed every diff before merging through pull requests.
+- **Verification.** I ran the unit, integration, E2E and eval suites on every change and tested each feature live. Live testing found bugs the tests had missed, which I then fixed: the model guessing a mall by adding names I never typed (fixed with a grounding rule), confirmed plans skipping stops, no way to choose a gas station, McDonald's chosen as a "quiet coffee shop", far-away coffee shops (fixed with detour ranking), duplicate Avalon Mall results, and confusing reroute visuals.
+- **Debugging.** I diagnosed a retired Gemini model ID (404), bisected a Gemini 400 with a smoke script, handled free-tier 503/429 errors, and fixed a Windows reserved-port issue.
+- **Honest evaluation.** I ran four live eval rounds. Round 3 exposed a too-weak eval check that let an incomplete plan pass, so I tightened the checks and reported every round as it was recorded.
 
 ## AI tools used
 
