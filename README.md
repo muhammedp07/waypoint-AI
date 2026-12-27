@@ -10,8 +10,6 @@ The model (Gemini, function calling) only chooses tools and extracts intent. Ser
 
 ## Screenshots
 
-TODO(Mo): capture these into `docs/img/`. The folder does not exist yet, so the images below are broken links until then.
-
 | | |
 |---|---|
 | ![Plan review card](docs/img/plan.png) `plan.png`: ambiguous request, asks which mall from verified Google candidates (no guessing), with the agent trace | ![Agent trace with recovery](docs/img/trace-recovery.png) `trace-recovery.png`: Agent trace after a simulated tool outage (`DEMO_FAIL_TOOL`) and recovery |
@@ -140,7 +138,7 @@ Last local run (2026-12-26, recorded in [docs/TEST_CASES.md](docs/TEST_CASES.md#
 | Client build | OK |
 | E2E | 5/5 passed |
 
-That is 185 automated tests plus 15 eval cases. The final live run (`server/evals/results-live-final.json`, `gemini-3.5-flash-lite`, prompt `planner.v3`) scored 15/15, with p50 4954 ms and p95 21867 ms per case. Earlier runs, including their failures, are listed in TEST_CASES.md.
+That is 197 automated tests (171 server, 21 client, 5 E2E) plus 15 eval cases. The final live run (`server/evals/results-live-final.json`, `gemini-3.5-flash-lite`, prompt `planner.v3`) scored 15/15, with p50 4954 ms and p95 21867 ms per case. Earlier runs, including their failures, are listed in TEST_CASES.md.
 
 Nothing in `npm test`, `eval:offline` or e2e calls a paid API.
 
