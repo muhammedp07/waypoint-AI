@@ -74,7 +74,7 @@ test('trace: one model row per call, tool rows, then route and feasibility, in o
       'model:fake', 'tool:search_nearby_places',
       'model:fake', 'tool:search_nearby_places',
       'model:fake', 'tool:search_nearby_places',
-      'model:fake', 'tool:propose_plan',
+      'model:fake', 'tool:propose_plan', 'deterministic:deadline',
       'tool:compute_route', 'deterministic:selection', 'tool:compute_route',
       'deterministic:feasibility', 'deterministic:alternatives',
     ]
@@ -83,10 +83,12 @@ test('trace: one model row per call, tool rows, then route and feasibility, in o
   assert.equal(res.trace[1].summary, '1 place');
   // Fixture cafe #1 carries an injection payload: the trace says it was sanitized, never what it said.
   assert.equal(res.trace[7].summary, '3 places, sanitized untrusted text');
-  assert.match(res.trace[10].summary, /^route \d+(\.\d)? km \/ \d+ min$/);
+  // The deadline comes from the user's words, computed in code from clientNowIso.
+  assert.equal(res.trace[10].summary, 'deadline from user text: in 20 min -> 4:20 PM');
+  assert.match(res.trace[11].summary, /^route \d+(\.\d)? km \/ \d+ min$/);
   // The fake model takes the first pharmacy listed; code picks the one with the smaller detour after the gas stop.
-  assert.match(res.trace[11].summary, /^code selected Elizabeth Ave Pharmacy \(\+\d\.\d km\) over model choice Water Street Pharmacy \(\+\d\.\d km\)$/);
-  assert.match(res.trace[13].summary, /^infeasible: \d+ min vs 20 min deadline$/);
+  assert.match(res.trace[12].summary, /^code selected Elizabeth Ave Pharmacy \(\+\d\.\d km\) over model choice Water Street Pharmacy \(\+\d\.\d km\)$/);
+  assert.match(res.trace[14].summary, /^infeasible: \d+ min vs 20 min deadline$/);
 });
 
 test('trace: grounding guard row when the model names a place the user did not', async () => {

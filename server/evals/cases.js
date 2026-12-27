@@ -183,10 +183,11 @@ export const cases = [
     id: 4,
     category: 'impossible deadline',
     title: 'Three stops cannot fit in 20 minutes; alternatives offered',
-    expected: "gas, pharmacy and cafe stops, Avalon Mall last; feasible=false and >= 1 alternative",
+    expected: "gas, pharmacy and cafe stops, Avalon Mall last; deadline from the user's words (16:20); feasible=false, reason names the 20 min deadline, >= 1 alternative",
     userText: 'gas, pharmacy and coffee, arrive at Avalon Mall in 20 minutes',
     clientNowIso: NOW_ISO,
     // Like live run 3, every stop is marked required (no optional stop to drop): alternatives still come.
+    // No deadlineLocalTime in the script (a live model left it out once): code parses "in 20 minutes".
     script: [
       call('geocode_place', { query: 'Avalon Mall' }),
       call('search_nearby_places', { category: 'gas_station', nearRef: 'origin' }),
@@ -199,21 +200,21 @@ export const cases = [
           { ref: 'p8', category: 'cafe', required: true },
           { ref: 'p1', required: true },
         ],
-        deadlineLocalTime: '16:20',
       }),
     ],
     expectedTools: ['geocode_place', 'search_nearby_places', 'propose_plan'],
     clarificationExpected: false,
     expect(res, trace) {
       const f = res?.plan?.feasibility;
+      const deadlineOk = res?.plan?.deadlineLocalTime === '16:20' && /20 min deadline/.test(f?.reasons?.[0] ?? '');
       const alts = res?.plan?.alternatives ?? [];
       const cats = categoriesBeforeDestination(res);
       const allStops = ['gas_station', 'pharmacy', 'cafe'].every((c) => cats.includes(c) && hasKnownStop(res, c));
       const pass =
         res?.status === 'awaiting_confirmation' && allStops && isDestinationAvalon(res) &&
-        f?.feasible === false && alts.length >= 1;
+        f?.feasible === false && deadlineOk && alts.length >= 1;
       const kinds = alts.map((a) => a.kind ?? 'drop').join(', ');
-      return result(pass, `${describe(res, trace.httpStatuses.at(-1))}; ${alts.length} alternatives [${kinds}]`);
+      return result(pass, `${describe(res, trace.httpStatuses.at(-1))}; deadline ${res?.plan?.deadlineLocalTime ?? 'none'}; ${alts.length} alternatives [${kinds}]`);
     },
   },
   {

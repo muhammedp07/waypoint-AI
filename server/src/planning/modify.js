@@ -8,20 +8,8 @@ export const CURRENT_POSITION_LABEL = 'Current position';
 
 const LOCAL_TIME_RE = /^\d{2}:\d{2}$/;
 
-// A clock time, a relative time, or an explicit removal. "keep my deadline" is none of these.
-const DEADLINE_CHANGE_RES = [
-  /\b\d{1,2}:\d{2}\b/,
-  /\b\d{1,2}\s*(?:am|pm|a\.m\.|p\.m\.)/i,
-  /\b(?:before|by|until)\s+\d{1,2}\b/i,
-  /\b(?:in|within)\s+\d+\s*(?:min|mins|minutes|h|hr|hrs|hours?)\b/i,
-  /\bno (?:longer (?:a |any )?)?deadline\b/i,
-  /\b(?:remove|drop|forget|ignore|cancel|clear)\s+(?:the|my)\s+deadline\b/i,
-];
-
-export function changesDeadline(text) {
-  const t = String(text ?? '');
-  return DEADLINE_CHANGE_RES.some((re) => re.test(t));
-}
+// Deadline wording is parsed in timeParse.js; re-exported for existing callers.
+export { changesDeadline } from './timeParse.js';
 
 // Provider facts saved with a confirmed plan (see factsForPlan), else what the stop's checks recorded.
 function factsOf(stop, facts) {

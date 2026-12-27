@@ -412,87 +412,238 @@ function renderSection(run) {
   return lines.join('\n');
 }
 
+// ---------- doc sections beyond the result tables ----------
+
+const repoPath = (rel) => fileURLToPath(new URL(`../../${rel}`, import.meta.url));
+
+// Test titles straight from the test files, so the lists in the doc cannot drift from the code.
+function testTitles(rel) {
+  const path = repoPath(rel);
+  if (!fs.existsSync(path)) return [];
+  const src = fs.readFileSync(path, 'utf8');
+  return [...src.matchAll(/^\s*test\(\s*(['"`])(.+?)\1/gm)].map((m) => m[2]);
+}
+
+function passCount(run) {
+  return run.cases.filter((r) => outcomeOf(r) === 'pass').length;
+}
+
+function renderCounts() {
+  const p = fileURLToPath(new URL('./test-counts.json', import.meta.url));
+  if (!fs.existsSync(p)) return ['_No recorded counts (server/evals/test-counts.json is missing)._', ''];
+  const counts = JSON.parse(fs.readFileSync(p, 'utf8'));
+  const lines = [
+    `Recorded ${counts.recordedAt} from one local run of each suite (copied from the command output into \`server/evals/test-counts.json\`).`,
+    '',
+    '| Suite | Command | Result |',
+    '|---|---|---|',
+  ];
+  let tests = 0;
+  for (const s of counts.suites) {
+    const result = s.result ?? `${s.passed}/${s.total} passed, ${s.failed} failed`;
+    lines.push(`| ${cell(s.name)} | \`${cell(s.command)}\` | ${cell(result)} |`);
+    if (Number.isFinite(s.total) && !/eval/i.test(s.name)) tests += s.total;
+  }
+  const evalSuite = counts.suites.find((s) => /eval/i.test(s.name));
+  lines.push('');
+  lines.push(
+    `Total: **${tests} automated tests** (server, client, e2e)${evalSuite ? ` plus **${evalSuite.total} offline eval cases**` : ''}. Eval case 15 (off-route detection) is covered by a client test, not by the eval runner.`
+  );
+  lines.push('');
+  return lines;
+}
+
+function renderRunSummary(runs) {
+  const lines = [
+    '| Run | File | Date (UTC) | Model | Prompt | Pass / Fail / Inconclusive | p50 / p95 | Tokens in / out |',
+    '|---|---|---|---|---|---|---|---|',
+  ];
+  for (const { label, file, run } of runs) {
+    if (!run) continue;
+    const c = { pass: 0, fail: 0, inconclusive: 0 };
+    for (const r of run.cases) c[outcomeOf(r)] += 1;
+    const m = run.metrics;
+    lines.push(
+      `| ${label} | \`${file}\` | ${run.date} | \`${run.model}\` | \`${run.promptVersion}\` | ${c.pass} / ${c.fail} / ${c.inconclusive} | ${fmt(m.latencyMs.p50, ' ms')} / ${fmt(m.latencyMs.p95, ' ms')} | ${fmt(m.tokens.in)} / ${fmt(m.tokens.out)} |`
+    );
+  }
+  lines.push('');
+  lines.push('Latency is per case, end to end through the HTTP API: every model call, tool call and code step of the case, with throttle waits removed. Cases #9 and #14 make two planner requests. p95 is nearest-rank, so with 14-15 cases it is the slowest case.');
+  lines.push('');
+  return lines;
+}
+
+function renderRun1(run1) {
+  if (!run1) return [];
+  return [
+    '## Live run 1',
+    '',
+    `Kept in \`server/evals/results-live-run1.json\` (model \`${run1.model}\`, prompt \`${run1.promptVersion}\`, ${run1.date}). Score as recorded: **${passCount(run1)}/${run1.cases.length}**. It was scored before the INCONCLUSIVE outcome existed, so every case is pass or fail.`,
+    '',
+    renderSection(run1),
+    '',
+    '**Why cases failed:**',
+    '',
+    '- **#2, #3** ended on Gemini HTTP 503 (model overloaded). The result file records `AI_ERROR`: the adapter at the time mapped every HTTP error except 429 to `AI_ERROR` and did not retry 503.',
+    '- **#13** ended on HTTP 429 (`AI_RATE_LIMITED`). The free tier allows 15 requests per minute and the runner did not space out calls.',
+    '- **#1** asked for clarification with only 1 option, although the geocode fixture returns 2 malls. The server built the options only from the refs the model listed, and checked verified matches only when the model proposed a plan, not when it asked a question.',
+    '- **#6** is recorded as a pass, but the 503 (`AI_ERROR`, no tool errors) ended it before the malformed route was reached. Under the later rules it would be inconclusive.',
+    '',
+    '**Changed after run 1:** 503 is retried up to 2 times with backoff (`AI_UNAVAILABLE` if it persists); live model calls are throttled to 12 per minute; a case that ends on a real provider error (503, 429, network) is INCONCLUSIVE; clarification options always include the verified matches for the vague term; #6 passes only if the malformed route was reached.',
+    '',
+  ];
+}
+
+function renderRun2(run2) {
+  if (!run2) return [];
+  return [
+    '## Live run 2',
+    '',
+    `Kept in \`server/evals/results-live-run2.json\` (model \`${run2.model}\`, prompt \`${run2.promptVersion}\`, ${run2.date}). Score as recorded: **${passCount(run2)}/${run2.cases.length}**. First run with the 503 retry, the throttle and the INCONCLUSIVE outcome.`,
+    '',
+    renderSection(run2),
+    '',
+    '**Notes on this run:**',
+    '',
+    '- #6, #11 and the second turn of #9 ended in `MAX_STEPS_EXCEEDED` and still passed: the checks of the time accepted any failure that carried an error code.',
+    '- #6 already shows the pattern diagnosed after run 3: `compute_route:TOOL_ERROR` and `propose_plan:PROVIDER_ERROR` repeated until the step limit.',
+    '- #3 picked Freshwater Fuel as the gas stop; the check looked at stop categories only.',
+    '',
+    '**Changed between run 2 and run 3** (commits from 2026-12-23 to 2026-12-24): agent trace panel and `DEMO_FAIL_TOOL`; must/prefer constraints (accessible parking, open at arrival), unverifiable qualities and geocode dedupe with prompt `planner.v2`; coffee-shop type filtering, an always-required destination and along-route detour ranking with prompt `planner.v3`; case #16 added; mid-trip change.',
+    '',
+  ];
+}
+
 // Live run 3, listed as recorded, with what its passes hid and what changed since.
-function renderRun3(run3, live) {
+function renderRun3(run3) {
   if (!run3) return [];
-  const passed = run3.cases.filter((r) => outcomeOf(r) === 'pass').length;
   return [
     '## Live run 3',
     '',
-    `Kept in \`server/evals/results-live-run3.json\` (model \`${run3.model}\`, prompt \`${run3.promptVersion}\`, ${run3.date}). Score as recorded: **${passed}/${run3.cases.length}**. Listed as it ran, under the checks of the time.`,
-    ...(live && live.date === run3.date
-      ? ['', '_The latest live results above are this run. Run `npm run eval:live` to score the current checks._']
-      : []),
+    `Kept in \`server/evals/results-live-run3.json\` (model \`${run3.model}\`, prompt \`${run3.promptVersion}\`, ${run3.date}). Score as recorded: **${passCount(run3)}/${run3.cases.length}**, under the checks of the time.`,
     '',
     renderSection(run3),
     '',
-    '**What this run hid.** Two passes were weaker than they look:',
+    '**Issues this run exposed:**',
     '',
+    '- **#4 impossible deadline** failed with 0 alternatives. The model marked every stop required, and only optional stops could be dropped.',
     '- **#6 malformed route** passed, but the malformed route was never reported as malformed. The route normalizer called `.map` on the provider\'s `legs: "not-an-array"`, so every `compute_route` threw a TypeError. That surfaced as `TOOL_ERROR` (and `PROVIDER_ERROR` inside `propose_plan`), and the model retried until `MAX_STEPS_EXCEEDED`. The check only asked for "some tool error".',
-    '- **#16 headline brief** passed with a single cafe stop. The case text asked only for a coffee shop, so a plan without the gas stop or Avalon Mall could not fail it.',
+    '- **#16 headline brief** passed under a check that was too weak: the case text asked only for a coffee shop, so a plan without the gas stop or Avalon Mall could not fail it. The plan had a single cafe stop.',
+    '- **#3 ordering** passed with Water Street Pharmacy, the larger detour after the gas stop; the check looked at categories only.',
     '',
-    'Also in this run: **#4** failed visibly with 0 alternatives (the model marked every stop required, and only optional stops could be dropped), and **#3** passed with Water Street Pharmacy, the larger detour after the gas stop (the check looked at categories only).',
-    '',
-    '**Fixed since:**',
+    '**Fixed after run 3:**',
     '',
     '- Routes are validated in the Google adapter and in `normalizeRoute` (legs array, finite numbers) and reported as `PROVIDER_MALFORMED`, never a TypeError. The planner stops when the same tool fails with the same code twice in a row (status failed, fallback manual entry, trace "stopped: repeated PROVIDER_MALFORMED"). #6 now requires `PROVIDER_MALFORMED`, no `TOOL_ERROR` / `PROVIDER_ERROR`, and no `MAX_STEPS_EXCEEDED`.',
+    '- Infeasible plans always get alternatives, computed in code: drop an optional stop; if none is optional, drop a requested stop (labelled "removes a stop you asked for"); keep all stops and arrive at the earliest feasible time; swap to a lower-detour place when that fits. #4 requires at least 1 alternative.',
     '- #16 is now the whole brief (gas, a quiet coffee shop with accessible parking, Avalon Mall before 4:30) and must have a gas_station stop, a cafe stop and Avalon Mall last, plus the earlier checks.',
-    '- Infeasible plans always get alternatives, computed in code: drop an optional stop; if none is optional, drop a requested stop (labelled "removes a stop you asked for"); keep all stops and arrive at the earliest feasible time; swap to a lower-detour place when that fits.',
     '- Code picks which nearby result each stop uses (category fit, must constraints, preferences, detour from the stop before, rating), unless the user named the place. #3 asserts the lowest-detour pharmacy.',
     '- Every case where the user named a destination asserts it is the last stop, and a plan that leaves it out is sent back to the model ("destination missing: <name>").',
     '',
   ];
 }
 
-function renderFirstLiveRun(run1, live) {
-  if (!run1) return [];
-  const passed = run1.cases.filter((r) => outcomeOf(r) === 'pass').length;
+function renderFinal(final, live) {
+  if (!final) return [];
   const lines = [
-    '## First live run',
+    '## Final live run',
     '',
-    `Kept in \`server/evals/results-live-run1.json\` (model \`${run1.model}\`, ${run1.date}). Score: **${passed}/${run1.cases.length}**, scored before the INCONCLUSIVE outcome existed.`,
-    '',
-    '- #2, #3 and #6 ended on Gemini HTTP 503 (model overloaded). The adapter did not retry 503 at the time.',
-    '- #13 ended on HTTP 429. The free tier allows 15 requests per minute and the runner did not space out calls.',
-    '- #1 asked for clarification with only 1 option, although the geocode fixture returns 2 malls. The server built the options only from the refs the model listed, and checked verified matches only when the model proposed a plan, not when it asked a question.',
-    '- #6 was counted as a pass, but the 503 ended it before the malformed route was reached. Under the current rules it is **inconclusive**.',
-    '',
-    'Changes since: 503 retried up to 2 times with backoff; live model calls throttled to 12 per minute; real provider errors (503, 429, network) mark a case INCONCLUSIVE; clarification options always include verified matches for the vague term; #6 passes only if the malformed route was reached.',
+    `Kept in \`server/evals/results-live-final.json\` (model \`${final.model}\`, prompt \`${final.promptVersion}\`, ${final.date}). Score: **${passCount(final)}/${final.cases.length}**, under the current checks (after the run 3 fixes).`,
     '',
   ];
-  if (live && live.date === run1.date) {
-    lines.splice(2, 0, '_The live results above are still this first run. Run `npm run eval:live` to refresh them._', '');
+  if (live && live.date === final.date) {
+    lines.push('`results-live.json` (the file `npm run eval:live` overwrites) holds this same run.', '');
+  }
+  lines.push(
+    renderSection(final),
+    '',
+    '**Notes on this run:** #11 (maps outage) and the first turn of #9 (injected user text) ended in `MAX_STEPS_EXCEEDED` with fallback to manual entry; both checks accept a failure with an error code. #6 stopped after 3 model calls with `PROVIDER_MALFORMED`. #14 (two planner requests) was the slowest case at 21.9 s.',
+    ''
+  );
+  return lines;
+}
+
+function renderLatestLive(live, final) {
+  if (!live || (final && live.date === final.date)) return [];
+  return [
+    '## Latest live results',
+    '',
+    `From \`server/evals/results-live.json\`, written by the most recent \`npm run eval:live\` (${live.date}).`,
+    '',
+    renderSection(live),
+    '',
+  ];
+}
+
+function renderClientTests() {
+  const files = ['client/src/nav/geo.test.js', 'client/src/nav/plan.test.js', 'client/src/nav/mapGuard.test.js'];
+  const lines = [
+    '## Client unit tests',
+    '',
+    'Run with `cd client && npm test` (Node test runner, pure functions, no browser). Titles are read from the test files.',
+    '',
+  ];
+  for (const f of files) {
+    const titles = testTitles(f);
+    lines.push(`**\`${f}\`** (${titles.length})`, '');
+    for (const t of titles) lines.push(`- ${t}`);
+    lines.push('');
   }
   return lines;
+}
+
+function renderE2e() {
+  const titles = testTitles('e2e/tests/journeys.spec.js');
+  return [
+    '## E2E journeys',
+    '',
+    '`e2e/tests/journeys.spec.js` (Playwright, Chromium) drives the real client and server. The server runs with `MAPS_PROVIDER=fake` and `AI_PROVIDER=fake` on ports 3101/4174, so there are no Google or Gemini calls and no browser key; only Postgres is real. CI runs it against a `postgres:16` service.',
+    '',
+    ...titles.map((t) => `- ${t}`),
+    '',
+  ];
 }
 
 function renderDoc() {
   const offline = readResults('offline');
   const live = readResults('live');
   const run1 = readResults('live-run1');
+  const run2 = readResults('live-run2');
   const run3 = readResults('live-run3');
+  const final = readResults('live-final');
   const out = [
     '# Test cases and evaluation results',
     '',
-    '<!-- Generated by server/evals/run.js. Do not edit by hand. -->',
+    '<!-- Generated by server/evals/run.js from server/evals/results-*.json, server/evals/test-counts.json and the test files. Do not edit by hand. -->',
     '',
-    'Every case runs through the real HTTP API with deterministic St. John\'s fixture maps (`server/evals/fixtures.js`).',
+    'Every eval case runs through the real HTTP API with deterministic St. John\'s fixture maps (`server/evals/fixtures.js`).',
     '',
     '- **Offline** uses a scripted model per case. It checks the server guards (allow-list, sanitizing, grounding, feasibility, fallbacks) deterministically. CI runs it and fails on any miss.',
-    '- **Live** sends the same requests to Gemini. Results are recorded as they came back. A case that ends on a real provider error (HTTP 503, 429 or a network failure) is **INCONCLUSIVE**: it never got to test the behaviour. Failures the case simulates on purpose (#10 timeout, #11 maps outage) count normally.',
+    '- **Live** sends the same requests to Gemini. Results are recorded as they came back and are never edited. A case that ends on a real provider error (HTTP 503, 429 or a network failure) is **INCONCLUSIVE**: it never got to test the behaviour. Failures the case simulates on purpose (#10 timeout, #11 maps outage) count normally.',
     '',
-    'Commands: `cd server && npm run eval:offline` or `npm run eval:live`. Running one mode keeps the other mode\'s results. Raw results are in `server/evals/results-<mode>.json`.',
+    'Commands: `cd server && npm run eval:offline` or `npm run eval:live`. Running one mode keeps the other mode\'s results. Older live runs are kept as `server/evals/results-live-run<N>.json` and `results-live-final.json`.',
     '',
+    '## Automated test totals',
+    '',
+    ...renderCounts(),
     '## Offline results',
     '',
     offline ? renderSection(offline) : '_Not run yet._',
     '',
-    '## Latest live results',
+    '## Live runs at a glance',
     '',
-    live ? renderSection(live) : '_Not run yet. Run `npm run eval:live` with `GEMINI_API_KEY` set._',
-    '',
-    ...renderRun3(run3, live),
-    ...renderFirstLiveRun(run1, live),
+    ...renderRunSummary([
+      { label: 'Run 1', file: 'results-live-run1.json', run: run1 },
+      { label: 'Run 2', file: 'results-live-run2.json', run: run2 },
+      { label: 'Run 3', file: 'results-live-run3.json', run: run3 },
+      { label: 'Final', file: 'results-live-final.json', run: final },
+    ]),
+    ...renderRun1(run1),
+    ...renderRun2(run2),
+    ...renderRun3(run3),
+    ...renderFinal(final, live),
+    ...renderLatestLive(live, final),
+    ...renderClientTests(),
+    ...renderE2e(),
   ];
   fs.mkdirSync(fileURLToPath(new URL('../../docs/', import.meta.url)), { recursive: true });
   fs.writeFileSync(docPath, out.join('\n'));

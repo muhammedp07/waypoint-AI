@@ -19,6 +19,7 @@ import {
   planAlternativeLabel,
   arrivalLine,
   changeSummary,
+  clarificationOptionLines,
   placeShortLabel,
   placeTypeLabel,
   planToWaypoints,
@@ -141,6 +142,17 @@ const PARKING_CHECK = {
   not_available: ['bad', 'not available'],
   not_verified: ['unknown', 'not verified'],
 };
+
+// Clarification button text: name, then the address once, muted.
+function OptionLines({ opt }) {
+  const { name, address } = clarificationOptionLines(opt);
+  return (
+    <span className="opt-lines">
+      <span className="opt-name">{name}</span>
+      {address && <span className="opt-address muted small">{address}</span>}
+    </span>
+  );
+}
 
 function CheckBadge({ tone, testId, children }) {
   return (
@@ -1190,7 +1202,7 @@ export default function App() {
                         disabled={aiBusy}
                         onClick={() => handlePlanAnswer(opt.ref)}
                       >
-                        {opt.label}{opt.address && opt.address !== opt.label ? ` — ${opt.address}` : ''}
+                        <OptionLines opt={opt} />
                       </button>
                     </li>
                   ))}
@@ -1558,7 +1570,7 @@ export default function App() {
                           {(change.options ?? []).map((opt) => (
                             <li key={opt.ref}>
                               <button type="button" disabled={changeBusy} onClick={() => handleChangeAnswer(opt.ref)}>
-                                {opt.label}{opt.address && opt.address !== opt.label ? ` — ${opt.address}` : ''}
+                                <OptionLines opt={opt} />
                               </button>
                             </li>
                           ))}
