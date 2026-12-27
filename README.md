@@ -14,7 +14,7 @@ TODO(Mo): capture these into `docs/img/`. The folder does not exist yet, so the 
 
 | | |
 |---|---|
-| ![Plan review card](docs/img/plan.png) `plan.png`: review card for a feasible AI plan | ![Agent trace with recovery](docs/img/trace-recovery.png) `trace-recovery.png`: Agent trace after a simulated tool outage (`DEMO_FAIL_TOOL`) and recovery |
+| ![Plan review card](docs/img/plan.png) `plan.png`: ambiguous request, asks which mall from verified Google candidates (no guessing), with the agent trace | ![Agent trace with recovery](docs/img/trace-recovery.png) `trace-recovery.png`: Agent trace after a simulated tool outage (`DEMO_FAIL_TOOL`) and recovery |
 | ![Deadline conflict](docs/img/conflict.png) `conflict.png`: infeasible plan with alternatives (drop a stop, arrive later) | ![Constraints](docs/img/constraints.png) `constraints.png`: accessible parking verified, open at arrival, "quiet" not verifiable |
 | ![Navigation reroute](docs/img/navigation-reroute.png) `navigation-reroute.png`: simulated drive after Force detour and reroute | ![Mid-trip change](docs/img/midtrip-change.png) `midtrip-change.png`: "add a pharmacy after the gas station" diff card |
 | ![Injection demo](docs/img/injection.png) `injection.png`: `DEMO_INJECTION=true`, "Untrusted text removed" | ![History](docs/img/history.png) `history.png`: trip history with view and delete |
@@ -134,9 +134,9 @@ Last local run (2026-12-26, recorded in [docs/TEST_CASES.md](docs/TEST_CASES.md#
 
 | Suite | Result |
 |---|---|
-| Server tests | 160/160 passed |
+| Server tests | 171/171 passed |
 | Offline eval | 15/15 passed |
-| Client tests | 20/20 passed |
+| Client tests | 21/21 passed |
 | Client build | OK |
 | E2E | 5/5 passed |
 

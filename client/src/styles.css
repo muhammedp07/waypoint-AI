@@ -127,6 +127,9 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { outline-offs
 .cands-header { justify-content: space-between; }
 .cands { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 4px; }
 .cands button { width: 100%; justify-content: flex-start; text-align: left; }
+.opt-lines { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; min-width: 0; }
+.opt-name { font-weight: 500; }
+.opt-address { margin: 0; overflow-wrap: anywhere; }
 .route-actions { gap: 8px; }
 
 /* Navigate */

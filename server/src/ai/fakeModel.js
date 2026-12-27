@@ -6,7 +6,6 @@ import { UNVERIFIABLE } from '../planning/constraints.js';
 const REQUEST_RE = /^Current local time: (\S+)\nOrigin: .*\n(?:Current plan: (.*)\n)?Request: ([\s\S]*)$/;
 const PLAN_STOP_RE = /(p\d+) ([a-z_]+)( \(optional\))? "[^"]*"/g;
 const USER_CHOSE_RE = /^User chose (\S+)$/i;
-const LOCAL_TIME_RE = /T(\d{2}):(\d{2})/;
 const DEFAULT_RADIUS_M = 5000;
 const MAX_RADIUS_M = 20000;
 
@@ -53,15 +52,6 @@ function refsOf(result) {
   return (result?.places ?? []).map((p) => p.ref);
 }
 
-// "HH:MM" local wall-clock time, minutes after the client's local time (same date, as the planner expects).
-export function localTimePlus(nowIso, minutes) {
-  const m = LOCAL_TIME_RE.exec(nowIso ?? '');
-  if (!m) return null;
-  const total = (Number(m[1]) * 60 + Number(m[2]) + minutes) % (24 * 60);
-  const pad = (n) => String(n).padStart(2, '0');
-  return `${pad(Math.floor(total / 60))}:${pad(total % 60)}`;
-}
-
 // 'before 4:30' / 'by 16:30' / 'before 4 pm' -> 'HH:MM'. Bare hours 1-7 are read as afternoon.
 export function parseDeadline(text) {
   const m = /\b(?:before|by)\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/.exec(text);
@@ -90,7 +80,7 @@ export function parseMaxDetour(text) {
 
 const isError = (r) => Boolean(r?.result && typeof r.result === 'object' && !Array.isArray(r.result) && r.result.error);
 
-function nextCall({ nowIso, request, currentPlan, firstRequest, calls, results: allResults }) {
+function nextCall({ request, currentPlan, firstRequest, calls, results: allResults }) {
   const text = request.toLowerCase();
 
   if (text.includes('simulate timeout')) {
@@ -157,7 +147,7 @@ function nextCall({ nowIso, request, currentPlan, firstRequest, calls, results: 
         { ref: cafe, category: 'cafe', required: false },
         { ref: dest, required: true },
       ],
-      deadlineLocalTime: localTimePlus(nowIso, 20),
+      // No deadline here on purpose, like the live model did: code reads "in 20 minutes" from the user's words.
     });
   }
 

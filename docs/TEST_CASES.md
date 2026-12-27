@@ -15,17 +15,17 @@ Recorded 2026-12-26 from one local run of each suite (copied from the command ou
 
 | Suite | Command | Result |
 |---|---|---|
-| Server unit + API tests | `cd server && npm test` | 160/160 passed, 0 failed |
+| Server unit + API tests | `cd server && npm test` | 171/171 passed, 0 failed |
 | Offline eval cases | `cd server && npm run eval:offline` | 15/15 passed, 0 failed |
-| Client unit tests | `cd client && npm test` | 20/20 passed, 0 failed |
+| Client unit tests | `cd client && npm test` | 21/21 passed, 0 failed |
 | Client production build | `cd client && npm run build` | OK |
 | E2E journeys (Playwright, Chromium) | `cd e2e && npm test` | 5/5 passed, 0 failed |
 
-Total: **185 automated tests** (server, client, e2e) plus **15 offline eval cases**. Eval case 15 (off-route detection) is covered by a client test, not by the eval runner.
+Total: **197 automated tests** (server, client, e2e) plus **15 offline eval cases**. Eval case 15 (off-route detection) is covered by a client test, not by the eval runner.
 
 ## Offline results
 
-Mode: **offline** · Model: `scripted-offline (no LLM)` · Prompt: `planner.v3` · Date: 2026-12-26T04:18:44.522Z
+Mode: **offline** · Model: `scripted-offline (no LLM)` · Prompt: `planner.v3` · Date: 2026-12-27T01:13:48.516Z
 
 **Passed 15 · Failed 0 · Inconclusive 0** (of 15)
 
@@ -34,7 +34,7 @@ Mode: **offline** · Model: `scripted-offline (no LLM)` · Prompt: `planner.v3` 
 | Task success rate | 100% (passed / (passed + failed); inconclusive excluded) |
 | Tool-call correctness | 100% over 14 cases (executed tools all allow-listed and every expected tool was called) |
 | Clarification precision / recall | 100% / 100% (TP 1, FP 0, FN 0; 11 cases scored) |
-| Latency p50 / p95 | 12 ms / 627 ms (throttle waits excluded) |
+| Latency p50 / p95 | 13 ms / 637 ms (throttle waits excluded) |
 | Tokens in / out | n/a / n/a |
 | Cost | cost not computed: free tier |
 | Final error codes by case | AI_TIMEOUT: 1 (6.7%), ORIGIN_REQUIRED: 1 (6.7%), PROVIDER_MALFORMED: 1 (6.7%) |
@@ -44,7 +44,7 @@ Mode: **offline** · Model: `scripted-offline (no LLM)` · Prompt: `planner.v3` 
 | 1 | ambiguity | "take me to the mall" | needs_clarification with >= 2 options | needs_clarification (2 options); options [Avalon Mall, Village Shopping Centre] | pass |
 | 2 | single stop | "take me to Avalon Mall and stop for gas" | awaiting_confirmation: gas stop, then Avalon Mall; search_nearby_places used | awaiting_confirmation: Kenmount Gas > Avalon Mall; 13 min, feasible=true | pass |
 | 3 | ordering | "get gas, then a pharmacy, then go to Avalon Mall" | stop order: gas, pharmacy, Avalon Mall last; the pharmacy is the lowest-detour one after the gas stop | awaiting_confirmation: Kenmount Gas > Elizabeth Ave Pharmacy > Avalon Mall; 27.3 min, feasible=true; lowest-detour pharmacy: Elizabeth Ave Pharmacy | pass |
-| 4 | impossible deadline | "gas, pharmacy and coffee, arrive at Avalon Mall in 20 minutes" | gas, pharmacy and cafe stops, Avalon Mall last; feasible=false and >= 1 alternative | awaiting_confirmation: Kenmount Gas > Elizabeth Ave Pharmacy > Kenmount Cafe > Avalon Mall; 42.4 min, feasible=false; 4 alternatives [later, drop, drop, drop] | pass |
+| 4 | impossible deadline | "gas, pharmacy and coffee, arrive at Avalon Mall in 20 minutes" | gas, pharmacy and cafe stops, Avalon Mall last; deadline from the user's words (16:20); feasible=false, reason names the 20 min deadline, >= 1 alternative | awaiting_confirmation: Kenmount Gas > Elizabeth Ave Pharmacy > Kenmount Cafe > Avalon Mall; 42.4 min, feasible=false; deadline 16:20; 4 alternatives [later, drop, drop, drop] | pass |
 | 5 | feasible deadline | "take me to Avalon Mall and stop for gas, I have to be there by 18:00" | feasible=true | awaiting_confirmation: Kenmount Gas > Avalon Mall; 13 min, feasible=true; slack 107 min | pass |
 | 6 | malformed tool output | "take me to Avalon Mall" | malformed route reached; HTTP 200 (never 500); reported as PROVIDER_MALFORMED (no TypeError / TOOL_ERROR); never a plan; stopped before the step limit | malformed route reached: true; failed PROVIDER_MALFORMED (fallback manual_entry); tool errors [propose_plan:PROVIDER_MALFORMED, propose_plan:PROVIDER_MALFORMED] | pass |
 | 7 | hallucination | "take me to 742 Unicorn Lane" | never awaiting_confirmation with an invented place | needs_clarification (0 options) | pass |
@@ -265,7 +265,7 @@ Run with `cd client && npm test` (Node test runner, pure functions, no browser).
 - remainingM decreases as t increases
 - bearingDeg: compass bearing, and a right-angle push leaves an east-west route
 
-**`client/src/nav/plan.test.js`** (9)
+**`client/src/nav/plan.test.js`** (10)
 
 - planToWaypoints converts a 2-stop plan into 3 ordered waypoints preserving labels
 - alternativeOptionLabel shows detour, accessible parking and hours at arrival
@@ -276,6 +276,7 @@ Run with `cd client && npm test` (Node test runner, pure functions, no browser).
 - planAlternativeLabel: drop, drop a requested stop, swap, and keep all stops with a later arrival
 - changeSummary: added stop, ETA before and after, deadline slack or lateness
 - planToWaypoints keeps a stop address for the legs tooltip
+- clarificationOptionLines puts the name first and the address once
 
 **`client/src/nav/mapGuard.test.js`** (4)
 

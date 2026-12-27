@@ -47,6 +47,28 @@ export function placeShortLabel(place) {
   };
 }
 
+// Clarification button: place name on line 1, address once on line 2.
+// Drops the address from the label when the label already carries it (whole, or as its tail).
+export function clarificationOptionLines(opt) {
+  const label = String(opt?.label ?? '').trim();
+  const address = String(opt?.address ?? '').trim();
+  const low = (v) => v.toLowerCase();
+  if (!address) return { name: label || 'Unknown', address: '' };
+  if (!label) return { name: address, address: '' };
+  let name = label;
+  const at = low(label).indexOf(low(address));
+  if (at >= 0) {
+    name = label.slice(0, at) + label.slice(at + address.length);
+  } else {
+    const comma = label.indexOf(',');
+    const rest = comma > 0 ? label.slice(comma + 1).trim() : '';
+    if (rest && low(address).startsWith(low(rest))) name = label.slice(0, comma);
+  }
+  name = name.replace(/^[\s,·–—-]+|[\s,·–—-]+$/g, '');
+  if (!name) return { name: label, address: '' };
+  return { name, address: low(name) === low(address) ? '' : address };
+}
+
 // History line: names only, every stop in order ("My location → Kenmount Gas → Avalon Mall").
 export function tripRouteNames(stops) {
   if (!Array.isArray(stops) || stops.length === 0) return '';

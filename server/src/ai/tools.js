@@ -402,6 +402,10 @@ export function buildToolRegistry({ maps }) {
             type: 'string',
             description: 'Optional arrival deadline in local HH:MM 24-hour format.',
           },
+          deadlineInMinutes: {
+            type: 'integer',
+            description: 'Optional relative deadline ("in 20 minutes" -> 20), 1 to 1440. Code converts it to a time.',
+          },
           notes: {
             type: 'string',
             description: 'Optional short notes for the user (max 300 characters).',
@@ -434,6 +438,7 @@ export function buildToolRegistry({ maps }) {
         .string()
         .regex(/^\d{2}:\d{2}$/)
         .optional(),
+      deadlineInMinutes: z.number().int().min(1).max(1440).optional(),
       notes: z.string().max(300).transform(stripUrls).optional(),
     }),
     terminal: true,

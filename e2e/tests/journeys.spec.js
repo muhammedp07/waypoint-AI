@@ -74,8 +74,13 @@ test('constraint conflict: three stops in 20 minutes shows alternatives', async 
   await startFromMyLocation(page, context);
   await askAi(page, 'get gas, pharmacy and coffee and arrive at Avalon Mall in 20 minutes');
 
+  // Red conflict box, with the deadline the code read from "in 20 minutes" (the fake model sends none).
   const conflict = page.getByTestId('plan-conflict');
   await expect(conflict).toBeVisible();
+  await expect(conflict).toHaveClass(/conflict-box/);
+  await expect(conflict).toHaveCSS('background-color', 'rgb(254, 242, 242)');
+  await expect(conflict).toContainText(/✗ Misses the 20 min deadline \(\d{1,2}:\d{2} [AP]M\): arrives [\d.]+ min late/);
+  await expect(page.getByTestId('plan-review').getByText(/^✓ /)).toHaveCount(0);
   await expect(conflict.getByTestId('plan-alternative').first()).toBeVisible();
 });
 

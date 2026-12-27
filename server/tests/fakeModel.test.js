@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { buildToolRegistry } from '../src/ai/tools.js';
 import * as prompt from '../src/ai/prompts/planner.v3.js';
 import { createPlanner } from '../src/ai/planner.js';
-import { createFakeModel, localTimePlus } from '../src/ai/fakeModel.js';
+import { createFakeModel } from '../src/ai/fakeModel.js';
 import { createFixtureMaps, ORIGIN } from '../evals/fixtures.js';
 
 const NOW_ISO = '2026-12-19T16:00:00-03:30';
@@ -47,8 +47,10 @@ test('fake model: "20 minutes" plans 3 stops with a 20-min deadline that does no
   });
   assert.equal(res.status, 'awaiting_confirmation');
   assert.equal(res.plan.stops.length, 4);
+  // The fake model sends no deadline: code takes it from "in 20 minutes".
   assert.equal(res.plan.deadlineLocalTime, '16:20');
   assert.equal(res.plan.feasibility.feasible, false);
+  assert.match(res.plan.feasibility.reasons[0], /^Misses the 20 min deadline \(4:20 PM\)/);
   assert.ok(res.plan.alternatives.length >= 1);
 });
 
@@ -65,8 +67,3 @@ test('fake model: unknown request fails instead of guessing', async () => {
   assert.equal(res.code, 'AI_ERROR');
 });
 
-test('localTimePlus reads the local wall clock and wraps at midnight', () => {
-  assert.equal(localTimePlus('2026-12-19T16:00:00-03:30', 20), '16:20');
-  assert.equal(localTimePlus('2026-12-19T23:50:00-03:30', 20), '00:10');
-  assert.equal(localTimePlus('garbage', 20), null);
-});

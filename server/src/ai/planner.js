@@ -22,6 +22,7 @@ import {
 } from '../planning/constraints.js';
 import { fitsCategory, rankPlaces } from '../planning/placeTypes.js';
 import { changesDeadline, currentPlanLine } from '../planning/modify.js';
+import { formatLocalTime12, parseDeadlineText, relativeDeadline } from '../planning/timeParse.js';
 import { detourText, placeName, rankStopCandidates, userNamedPlace } from '../planning/selection.js';
 import { destinationName, includesDestination, namedDestination } from '../planning/destination.js';
 import { detourM, isPoint } from '../planning/geo.js';
@@ -741,6 +742,40 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
             }
           }
 
+          // Deadline: a time in the user's own words wins over the model's (parsed in code, timeParse.js).
+          // A follow-up's words first, then the original request; on a change, only words that change it.
+          let deadlineDate = null;
+          const deadlineTexts = currentPlan
+            ? (changesDeadline(userText) ? [userText] : [])
+            : [userText, ctx.originalUserText];
+          const fromText = deadlineTexts.map((t) => parseDeadlineText(t, clientNowIso)).find(Boolean);
+          if (fromText) {
+            deadlineLocalTime = fromText.localTime;
+            deadlineDate = fromText.deadline;
+            trace.add({
+              kind: 'deterministic', name: 'deadline', ok: true, ms: 0,
+              summary: `deadline from user text: ${fromText.phrase} -> ${formatLocalTime12(fromText.localTime)}`,
+            });
+          } else if (
+            !deadlineLocalTime &&
+            parsed.data.deadlineInMinutes !== undefined &&
+            (!currentPlan || changesDeadline(userText))
+          ) {
+            const rel = relativeDeadline(parsed.data.deadlineInMinutes, clientNowIso);
+            if (rel) {
+              deadlineLocalTime = rel.localTime;
+              deadlineDate = rel.deadline;
+              trace.add({
+                kind: 'deterministic', name: 'deadline', ok: true, ms: 0,
+                summary: `deadline from model: in ${parsed.data.deadlineInMinutes} min -> ${formatLocalTime12(rel.localTime)}`,
+              });
+            }
+          }
+          const deadlineLabel = fromText?.label
+            ?? (deadlineDate && parsed.data.deadlineInMinutes !== undefined
+              ? `${parsed.data.deadlineInMinutes} min deadline (${formatLocalTime12(deadlineLocalTime)})`
+              : deadlineLocalTime ? `${formatLocalTime12(deadlineLocalTime)} deadline` : null);
+
           // The final destination is always required, whatever the model sent.
           const lastIdx = rawStops.length - 1;
           if (rawStops[lastIdx].required !== true) {
@@ -838,10 +873,9 @@ export function createPlanner({ model, tools, prompt, maxSteps = 8, logEvent = (
             trace.add({ kind: 'deterministic', name: 'constraints', ok: false, ms: 0, summary: `constraint not met: ${safeLabel(reason, 80)}` });
           }
 
-          const deadline = deadlineLocalTime
-            ? deadlineFromLocal(deadlineLocalTime, clientNowIso)
-            : null;
-          const feasibility = evaluatePlan({ route, stops: resolvedStops, now, deadline });
+          const deadline = deadlineDate
+            ?? (deadlineLocalTime ? deadlineFromLocal(deadlineLocalTime, clientNowIso) : null);
+          const feasibility = evaluatePlan({ route, stops: resolvedStops, now, deadline, deadlineLabel });
           trace.add({ kind: 'deterministic', name: 'feasibility', ok: true, ms: 0, summary: feasibilitySummary(feasibility) });
 
           let altOptions = [];

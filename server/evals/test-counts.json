@@ -2,9 +2,9 @@
   "recordedAt": "2026-12-26",
   "note": "Counts from one local run of every suite, copied from the command output. Update this file after re-running the suites; run.js renders it into docs/TEST_CASES.md.",
   "suites": [
-    { "name": "Server unit + API tests", "command": "cd server && npm test", "passed": 160, "failed": 0, "total": 160 },
+    { "name": "Server unit + API tests", "command": "cd server && npm test", "passed": 171, "failed": 0, "total": 171 },
     { "name": "Offline eval cases", "command": "cd server && npm run eval:offline", "passed": 15, "failed": 0, "total": 15 },
-    { "name": "Client unit tests", "command": "cd client && npm test", "passed": 20, "failed": 0, "total": 20 },
+    { "name": "Client unit tests", "command": "cd client && npm test", "passed": 21, "failed": 0, "total": 21 },
     { "name": "Client production build", "command": "cd client && npm run build", "result": "OK" },
     { "name": "E2E journeys (Playwright, Chromium)", "command": "cd e2e && npm test", "passed": 5, "failed": 0, "total": 5 }
   ]

@@ -29,7 +29,8 @@ export function deadlineFromLocal(localTime, clientNowIso) {
   return parsed;
 }
 
-export function evaluatePlan({ route, stops = [], now, deadline = null }) {
+// deadlineLabel (optional): how the user gave the deadline ("20 min deadline (9:52 PM)", "4:30 PM deadline").
+export function evaluatePlan({ route, stops = [], now, deadline = null, deadlineLabel = null }) {
   const nowDate = now instanceof Date ? now : new Date(now);
   const deadlineDate =
     deadline == null ? null : deadline instanceof Date ? deadline : new Date(deadline);
@@ -57,8 +58,11 @@ export function evaluatePlan({ route, stops = [], now, deadline = null }) {
     slackMin = round1((deadlineDate.getTime() - arrivalAt.getTime()) / 60_000);
     feasible = slackMin >= 0;
     if (!feasible) {
+      const breakdown = `${totalMin} min total: ${driveMin} min drive + ${stopMin} min stops`;
       reasons.push(
-        `Arrives ${Math.abs(slackMin)} min late (${totalMin} min total: ${driveMin} min drive + ${stopMin} min stops).`
+        deadlineLabel
+          ? `Misses the ${deadlineLabel}: arrives ${Math.abs(slackMin)} min late (${breakdown}).`
+          : `Arrives ${Math.abs(slackMin)} min late (${breakdown}).`
       );
     }
   }

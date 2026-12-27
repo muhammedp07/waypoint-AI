@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { alternativeOptionLabel, arrivalLine, changeSummary, placeShortLabel, placeTypeLabel, planAlternativeLabel, planToWaypoints, tripRouteNames } from './plan.js';
+import { alternativeOptionLabel, clarificationOptionLines, arrivalLine, changeSummary, placeShortLabel, placeTypeLabel, planAlternativeLabel, planToWaypoints, tripRouteNames } from './plan.js';
 
 test('planToWaypoints converts a 2-stop plan into 3 ordered waypoints preserving labels', () => {
   const origin = { lat: 47.5615, lon: -52.7126, label: 'Downtown' };
@@ -120,4 +120,22 @@ test('changeSummary: added stop, ETA before and after, deadline slack or latenes
 test('planToWaypoints keeps a stop address for the legs tooltip', () => {
   const wps = planToWaypoints({ stops: [{ lat: 1, lon: 2, label: 'Second Cup Café', address: '1 Main St' }] }, { lat: 0, lon: 0, label: 'Start' });
   assert.deepEqual(wps[1], { lat: 1, lon: 2, label: 'Second Cup Café', address: '1 Main St' });
+});
+
+test('clarificationOptionLines puts the name first and the address once', () => {
+  assert.deepEqual(clarificationOptionLines({ label: 'Avalon Mall', address: '48 Kenmount Rd' }), { name: 'Avalon Mall', address: '48 Kenmount Rd' });
+  // Label already holds the full address.
+  assert.deepEqual(
+    clarificationOptionLines({ label: "Avalon Mall, 48 Kenmount Rd, St. John's", address: "48 Kenmount Rd, St. John's" }),
+    { name: 'Avalon Mall', address: "48 Kenmount Rd, St. John's" },
+  );
+  // Label holds the start of the address only.
+  assert.deepEqual(
+    clarificationOptionLines({ label: 'Avalon Mall, 48 Kenmount Rd', address: "48 Kenmount Rd, St. John's, NL A1B 3P3" }),
+    { name: 'Avalon Mall', address: "48 Kenmount Rd, St. John's, NL A1B 3P3" },
+  );
+  // Address fell back to the label: no second line.
+  assert.deepEqual(clarificationOptionLines({ label: 'Village Mall', address: 'Village Mall' }), { name: 'Village Mall', address: '' });
+  assert.deepEqual(clarificationOptionLines({ label: 'Village Mall', address: null }), { name: 'Village Mall', address: '' });
+  assert.deepEqual(clarificationOptionLines({ label: '', address: '48 Kenmount Rd' }), { name: '48 Kenmount Rd', address: '' });
 });
